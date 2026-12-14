@@ -7,8 +7,9 @@ using Eigen::VectorXd;
 using std::vector;
 
 C3MIQP::C3MIQP(const LCS& LCS, const CostMatrices& costs,
-               const vector<VectorXd>& xdesired, const C3Options& options)
-    : C3(LCS, costs, xdesired, options), M_(options.M) {
+               const vector<VectorXd>& xdesired, const C3Options& options,
+               multibody::LCSFactory* lcs_factory)
+    : C3(LCS, costs, xdesired, options, lcs_factory), M_(options.M) {
   throw std::runtime_error(
       "The Gurobi bindings were not compiled. You'll need to use a different "
       "projection method. To compile with Gurobi, follow the instruction "

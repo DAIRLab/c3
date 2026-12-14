@@ -43,7 +43,7 @@ C3::CostMatrices::CostMatrices(const std::vector<Eigen::MatrixXd>& Q,
 
 C3::C3(const LCS& lcs, const CostMatrices& costs,
        const vector<VectorXd>& x_desired, const C3Options& options,
-       const int z_size)
+       const int z_size, multibody::LCSFactory* lcs_factory)
     : warm_start_(options.warm_start),
       N_(lcs.N()),
       n_x_(lcs.num_states()),
@@ -155,6 +155,24 @@ C3::C3(const LCS& lcs, const CostMatrices& costs,
 
   // Set default solver options
   SetDefaultSolverOptions();
+
+  // Final rollout + mode-fixed QP. For C3+ (z = [x, λ, u, η]), the augmented
+  // cost only acts on λ and η, as in C3Plus::AddAugmentedCost.
+  if (options_.do_final_rollout.value_or(false)) {
+    if (lcs_factory == nullptr) {
+      throw std::runtime_error(
+          "C3: do_final_rollout is true, but no LCSFactory was given to the "
+          "constructor.");
+    }
+    const bool is_c3_plus = (n_z_ == n_x_ + 2 * n_lambda_ + n_u_);
+    rollout_qp_ = std::make_unique<RolloutModeFixedQP>(
+        N_, n_x_, n_lambda_, n_u_, n_z_, is_c3_plus, options_, *lcs_factory);
+  }
+}
+
+void C3::SetRolloutQPSolverOptions(
+    const drake::solvers::SolverOptions& options) {
+  if (rollout_qp_) rollout_qp_->SetSolverOptions(options);
 }
 
 void C3::SetDefaultSolverOptions() {
@@ -177,9 +195,11 @@ void C3::SetDefaultSolverOptions() {
 }
 
 C3::C3(const LCS& lcs, const CostMatrices& costs,
-       const vector<VectorXd>& x_desired, const C3Options& options)
+       const vector<VectorXd>& x_desired, const C3Options& options,
+       multibody::LCSFactory* lcs_factory)
     : C3(lcs, costs, x_desired, options,
-         lcs.num_states() + lcs.num_lambdas() + lcs.num_inputs()) {}
+         lcs.num_states() + lcs.num_lambdas() + lcs.num_inputs(),
+         lcs_factory) {}
 
 C3::CostMatrices C3::CreateCostMatricesFromC3Options(const C3Options& options,
                                                      int N) {
@@ -394,6 +414,14 @@ void C3::Solve(const VectorXd& x0) {
     }
   }
 
+  // Input target used in the QP costs (also needed by the final rollout QP)
+  vector<VectorXd> u_target(N_, VectorXd::Zero(n_u_));
+  if (options_.penalize_input_change.value_or(false)) {
+    u_target = *u_sol_;
+  } else if (static_cast<int>(u_desired_.size()) == N_) {
+    u_target = u_desired_;
+  }
+
   if (options_.penalize_input_change.value_or(false)) {
     for (int i = 0; i < N_; ++i) {
       // Penalize deviation from previous input solution:  input cost is
@@ -445,11 +473,48 @@ void C3::Solve(const VectorXd& x0) {
     z_sol_->at(i).segment(n_x_, n_lambda_) *= AnDn_;
   }
 
+  if (rollout_qp_) SolveFinalRollout(x0, G, WD, u_target);
+
   auto finish = std::chrono::high_resolution_clock::now();
   auto elapsed = finish - start;
   solve_time_ =
       std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
       1e6;
+}
+
+void C3::SolveFinalRollout(const VectorXd& x0, const vector<MatrixXd>& G,
+                           const vector<VectorXd>& WD,
+                           const vector<VectorXd>& u_target) {
+  const RolloutModeFixedQP::C3Data data{
+      .u = *u_sol_,
+      .x_desired = x_desired_,
+      .Q = cost_matrices_.Q,
+      .R = cost_matrices_.R,
+      .u_target = u_target,
+      .G = G,
+      .WD = WD,
+      .lambda_scaling = AnDn_,
+      .gamma = options_.gamma,
+      .dt = lcs_.dt()};
+  rollout_qp_->Solve(x0, data);
+
+  // Replace the C3 solution with the mode-fixed QP solution (physical units)
+  const auto& x = rollout_qp_->GetStateSolution();
+  const auto& u = rollout_qp_->GetInputSolution();
+  const auto& lambda = rollout_qp_->GetForceSolution();
+  const auto& eta = rollout_qp_->GetEtaSolution();
+  for (int i = 0; i < N_; ++i) {
+    x_sol_->at(i) = x[i];
+    u_sol_->at(i) = u[i];
+    lambda_sol_->at(i) = lambda[i];
+    z_sol_->at(i).segment(0, n_x_) = x[i];
+    z_sol_->at(i).segment(n_x_, n_lambda_) = lambda[i];
+    z_sol_->at(i).segment(n_x_ + n_lambda_, n_u_) = u[i];
+    if (n_z_ == n_x_ + 2 * n_lambda_ + n_u_) {
+      z_sol_->at(i).segment(n_x_ + n_lambda_ + n_u_, n_lambda_) = eta[i];
+    }
+  }
+  x_sol_final_ = x[N_];
 }
 
 void C3::ADMMStep(const VectorXd& x0, vector<VectorXd>* delta,
@@ -606,6 +671,16 @@ void C3::AddLinearConstraint(const Eigen::MatrixXd& A,
                              const VectorXd& lower_bound,
                              const VectorXd& upper_bound,
                              ConstraintVariable constraint) {
+  if (rollout_qp_) {
+    if (constraint == STATE) {
+      rollout_qp_->AddStateConstraint(A, lower_bound, upper_bound);
+    } else if (constraint == INPUT) {
+      rollout_qp_->AddInputConstraint(A, lower_bound, upper_bound);
+    } else if (constraint == FORCE) {
+      rollout_qp_->AddForceConstraint(A, lower_bound, upper_bound);
+    }
+  }
+
   if (constraint == 1) {
     for (int i = 1; i < N_; ++i) {
       user_constraints_.push_back(
@@ -643,10 +718,12 @@ void C3::RemoveConstraints() {
     prog_.RemoveConstraint(userconstraint);
   }
   user_constraints_.clear();
+  if (rollout_qp_) rollout_qp_->RemoveConstraints();
 }
 
 void C3::AddLambdaBound(double bound, std::vector<int> indices) {
   DRAKE_DEMAND(bound >= 0);
+  if (rollout_qp_) rollout_qp_->AddLambdaBound(bound, indices);
 
   // const double lb = -std::numeric_limits<double>::infinity();
   const double lb = 0;

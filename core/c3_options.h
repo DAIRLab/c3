@@ -96,6 +96,27 @@ struct C3Options {
   std::optional<std::vector<double>> lambda_threshold;
   std::optional<std::vector<double>> eta_threshold;
 
+  // Final rollout + mode-fixed QP (see c3_with_rollout.h). If true, after the
+  // usual C3 solve the system is rolled out from x0 with the C3 inputs
+  // (re-linearizing at every step), and a QP with the contact mode fixed by
+  // the rollout is solved. Its solution replaces the C3 solution.
+  std::optional<bool> do_final_rollout = false;
+  // Diagonal of the quadratic cost on the mode constraint slack variables
+  // (one entry per contact variable). Required if do_final_rollout is true.
+  std::optional<std::vector<double>> rollout_slack_costs;
+  // Rollout forces above this value mark a contact as active (η = 0),
+  // otherwise it is inactive (λ = 0).
+  std::optional<double> rollout_active_lambda_tolerance = 1e-5;
+  // Quaternion costs for the mode-fixed QP. For each start index in
+  // rollout_quaternion_indices, the 4x4 block of Q is replaced by
+  //   gammaⁱ * weight * (hessian + regularization)
+  // where hessian is that of the squared angle error between the rollout
+  // quaternion and the target quaternion (as in C3Controller). Empty or unset
+  // leaves Q unchanged.
+  std::optional<std::vector<int>> rollout_quaternion_indices;
+  std::optional<double> rollout_quaternion_weight;
+  std::optional<double> rollout_quaternion_regularizer_fraction;
+
   template <typename Archive>
   void Serialize(Archive* a) {
     a->Visit(DRAKE_NVP(warm_start));
@@ -145,6 +166,12 @@ struct C3Options {
     a->Visit(DRAKE_NVP(u_eta));
     a->Visit(DRAKE_NVP(lambda_threshold));
     a->Visit(DRAKE_NVP(eta_threshold));
+    a->Visit(DRAKE_NVP(do_final_rollout));
+    a->Visit(DRAKE_NVP(rollout_slack_costs));
+    a->Visit(DRAKE_NVP(rollout_active_lambda_tolerance));
+    a->Visit(DRAKE_NVP(rollout_quaternion_indices));
+    a->Visit(DRAKE_NVP(rollout_quaternion_weight));
+    a->Visit(DRAKE_NVP(rollout_quaternion_regularizer_fraction));
     
     g_vector = std::vector<double>();
     g_vector.insert(g_vector.end(), g_x.begin(), g_x.end());

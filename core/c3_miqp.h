@@ -16,7 +16,8 @@ class C3MIQP final : public C3 {
   /// Default constructor for time-varying LCS
   C3MIQP(const LCS& LCS, const CostMatrices& costs,
          const std::vector<Eigen::VectorXd>& xdesired,
-         const C3Options& options);
+         const C3Options& options,
+         multibody::LCSFactory* lcs_factory = nullptr);
 
   ~C3MIQP() override = default;
 

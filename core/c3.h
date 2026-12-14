@@ -5,6 +5,7 @@
 #include <Eigen/Dense>
 
 #include "c3_options.h"
+#include "c3_with_rollout.h"
 #include "lcs.h"
 
 #include "drake/solvers/mathematical_program.h"
@@ -58,9 +59,13 @@ class C3 {
    * @param x_desired reference trajectory, where the each vector is the desired
    * state at the corresponding knot point
    * @param options see c3_options.h
+   * @param lcs_factory Optional. Only used (and required) if
+   * options.do_final_rollout is true, to linearize the system about the
+   * rollout. Not owned, and must outlive this object.
    */
   C3(const LCS& LCS, const CostMatrices& costs,
-     const std::vector<Eigen::VectorXd>& x_desired, const C3Options& options);
+     const std::vector<Eigen::VectorXd>& x_desired, const C3Options& options,
+     multibody::LCSFactory* lcs_factory = nullptr);
 
   virtual ~C3() = default;
 
@@ -232,6 +237,29 @@ class C3 {
 
   int GetZSize() const { return n_z_; }
 
+  /*!
+   * Factor used to internally scale the complementarity variables, such that
+   * λ_unscaled = GetLambdaScaling() * λ_scaled (1.0 if scale_lcs is false).
+   * Note that the ADMM variables (GetDualDeltaSolution, GetDualWSolution) are
+   * stored in scaled units.
+   */
+  double GetLambdaScaling() const { return AnDn_; }
+
+  /*!
+   * Final rollout + mode-fixed QP (enabled with C3Options::do_final_rollout,
+   * see c3_with_rollout.h). When enabled, Solve() replaces the state, input
+   * and force solutions with those of the mode-fixed QP.
+   */
+  bool IsFinalRolloutEnabled() const { return rollout_qp_ != nullptr; }
+
+  void SetRolloutQPSolverOptions(const drake::solvers::SolverOptions& options);
+
+  /*!
+   * Rollout and mode-fixed QP results from the last solve, or nullptr if
+   * do_final_rollout is false.
+   */
+  const RolloutModeFixedQP* GetRolloutQP() const { return rollout_qp_.get(); }
+
  protected:
   /// @param lcs      Parameters defining the LCS.
   /// @param costs    Cost matrices used in the optimization.
@@ -239,6 +267,7 @@ class C3 {
   /// @param options  Options specific to the C3 formulation.
   /// @param z_size   Size of the z vector, which depends on the specific C3
   /// variant.
+  /// @param lcs_factory  See the public constructor.
   ///                 For example:
   ///                   - C3MIQP / C3QP: z = [x, u, lambda]
   ///                   - C3Plus:        z = [x, u, lambda, eta]
@@ -247,7 +276,7 @@ class C3 {
   /// delegates to this one, passing in an explicitly computed z vector size.
   C3(const LCS& lcs, const CostMatrices& costs,
      const std::vector<Eigen::VectorXd>& x_des, const C3Options& options,
-     int z_size);
+     int z_size, multibody::LCSFactory* lcs_factory = nullptr);
 
   std::vector<std::vector<Eigen::VectorXd>> warm_start_delta_;
   std::vector<std::vector<Eigen::VectorXd>> warm_start_binary_;
@@ -468,6 +497,19 @@ class C3 {
   std::unique_ptr<std::vector<Eigen::VectorXd>> z_sol_;
   std::unique_ptr<std::vector<Eigen::VectorXd>> delta_sol_;
   std::unique_ptr<std::vector<Eigen::VectorXd>> w_sol_;
+
+  // Final rollout + mode-fixed QP, only created if do_final_rollout is true
+  std::unique_ptr<RolloutModeFixedQP> rollout_qp_;
+
+ private:
+  /*!
+   * Runs the rollout and mode-fixed QP and overwrites the solution with its
+   * result.
+   */
+  void SolveFinalRollout(const Eigen::VectorXd& x0,
+                         const std::vector<Eigen::MatrixXd>& G,
+                         const std::vector<Eigen::VectorXd>& WD,
+                         const std::vector<Eigen::VectorXd>& u_target);
 };
 
 }  // namespace c3

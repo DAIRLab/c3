@@ -35,6 +35,7 @@ cc_library(
         "c3.cc",
         "c3_qp.cc",
         "c3_plus.cc",
+        "c3_with_rollout.cc",
     ] + select({
         "//tools:with_gurobi": [
             ":c3_miqp.cc",
@@ -48,6 +49,7 @@ cc_library(
         "c3_miqp.h",
         "c3_qp.h",
         "c3_plus.h",
+        "c3_with_rollout.h",
     ],
     data = [
         ":default_solver_options",
@@ -57,6 +59,8 @@ cc_library(
     deps = [
         ":lcs",
         ":options",
+        "//multibody:lcs_factory",
+        "//systems:quaternion_error_hessian",
         "@drake//:drake_shared_library",
     ] + select({
          "//tools:with_gurobi": ["@gurobi//:gurobi_cxx"],
@@ -115,3 +119,17 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
+cc_test(
+    name = "c3_with_rollout_test",
+    srcs = ["test/c3_with_rollout_test.cc"],
+    data = [
+        "//examples:example_data",
+    ],
+    deps = [
+        ":c3",
+        ":c3_cartpole_problem",
+        "//multibody:lcs_factory",
+        "@gtest//:main",
+    ],
+    size = "small",
+)

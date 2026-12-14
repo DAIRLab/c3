@@ -16,9 +16,11 @@ using std::vector;
 using drake::solvers::MathematicalProgramResult;
 
 C3Plus::C3Plus(const LCS& lcs, const CostMatrices& costs,
-               const vector<VectorXd>& xdesired, const C3Options& options)
+               const vector<VectorXd>& xdesired, const C3Options& options,
+               multibody::LCSFactory* lcs_factory)
     : C3(lcs, costs, xdesired, options,
-         lcs.num_states() + 2 * lcs.num_lambdas() + lcs.num_inputs()) {
+         lcs.num_states() + 2 * lcs.num_lambdas() + lcs.num_inputs(),
+         lcs_factory) {
   if (warm_start_) {
     warm_start_eta_.resize(options_.admm_iter + 1);
     for (int iter = 0; iter < options_.admm_iter + 1; ++iter) {

@@ -8,6 +8,7 @@
 #include "core/c3_options.h"
 #include "core/c3_qp.h"
 #include "core/lcs.h"
+#include "multibody/lcs_factory.h"
 
 namespace py = pybind11;
 
@@ -78,6 +79,12 @@ PYBIND11_MODULE(c3, m) {
                     const std::vector<Eigen::VectorXd>&, const C3Options&>(),
            py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
            py::arg("options"))
+      .def(py::init<const LCS&, const C3::CostMatrices&,
+                    const std::vector<Eigen::VectorXd>&, const C3Options&,
+                    multibody::LCSFactory*>(),
+           py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
+           py::arg("options"), py::arg("lcs_factory"),
+           py::keep_alive<1, 6>())
 
       .def("Solve",
            [](C3& self, const Eigen::VectorXd& x0) {
@@ -116,6 +123,7 @@ PYBIND11_MODULE(c3, m) {
       .def("GetInputSolution", &C3::GetInputSolution)
       .def("GetDualDeltaSolution", &C3::GetDualDeltaSolution)
       .def("GetDualWSolution", &C3::GetDualWSolution)
+      .def("IsFinalRolloutEnabled", &C3::IsFinalRolloutEnabled)
       .def_static("CreateCostMatricesFromC3Options",
                   &C3::CreateCostMatricesFromC3Options, py::arg("options"),
                   py::arg("N"));
@@ -124,13 +132,25 @@ PYBIND11_MODULE(c3, m) {
       .def(py::init<const LCS&, const C3::CostMatrices&,
                     const std::vector<Eigen::VectorXd>&, const C3Options&>(),
            py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
-           py::arg("options"));
+           py::arg("options"))
+      .def(py::init<const LCS&, const C3::CostMatrices&,
+                    const std::vector<Eigen::VectorXd>&, const C3Options&,
+                    multibody::LCSFactory*>(),
+           py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
+           py::arg("options"), py::arg("lcs_factory"),
+           py::keep_alive<1, 6>());
 
-  py::class_<C3QP, C3>(m, "C3QP").def(
-      py::init<const LCS&, const C3::CostMatrices&,
-               const std::vector<Eigen::VectorXd>&, const C3Options&>(),
-      py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
-      py::arg("options"));
+  py::class_<C3QP, C3>(m, "C3QP")
+      .def(py::init<const LCS&, const C3::CostMatrices&,
+                    const std::vector<Eigen::VectorXd>&, const C3Options&>(),
+           py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
+           py::arg("options"))
+      .def(py::init<const LCS&, const C3::CostMatrices&,
+                    const std::vector<Eigen::VectorXd>&, const C3Options&,
+                    multibody::LCSFactory*>(),
+           py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
+           py::arg("options"), py::arg("lcs_factory"),
+           py::keep_alive<1, 6>());
 
   py::class_<LCS>(m, "LCS")
       .def(py::init<const std::vector<Eigen::MatrixXd>&,
@@ -215,7 +235,17 @@ PYBIND11_MODULE(c3, m) {
       .def_readwrite("M", &C3Options::M)
       .def_readwrite("admm_iter", &C3Options::admm_iter)
       .def_readwrite("gamma", &C3Options::gamma)
-      .def_readwrite("rho_scale", &C3Options::rho_scale);
+      .def_readwrite("rho_scale", &C3Options::rho_scale)
+      .def_readwrite("do_final_rollout", &C3Options::do_final_rollout)
+      .def_readwrite("rollout_slack_costs", &C3Options::rollout_slack_costs)
+      .def_readwrite("rollout_active_lambda_tolerance",
+                     &C3Options::rollout_active_lambda_tolerance)
+      .def_readwrite("rollout_quaternion_indices",
+                     &C3Options::rollout_quaternion_indices)
+      .def_readwrite("rollout_quaternion_weight",
+                     &C3Options::rollout_quaternion_weight)
+      .def_readwrite("rollout_quaternion_regularizer_fraction",
+                     &C3Options::rollout_quaternion_regularizer_fraction);
 
   m.def("LoadC3Options", &LoadC3Options);
 }

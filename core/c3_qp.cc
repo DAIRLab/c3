@@ -27,8 +27,9 @@ using drake::solvers::OsqpSolverDetails;
 using drake::solvers::Solve;
 
 C3QP::C3QP(const LCS& LCS, const CostMatrices& costs,
-           const vector<VectorXd>& xdesired, const C3Options& options)
-    : C3(LCS, costs, xdesired, options) {}
+           const vector<VectorXd>& xdesired, const C3Options& options,
+           multibody::LCSFactory* lcs_factory)
+    : C3(LCS, costs, xdesired, options, lcs_factory) {}
 
 VectorXd C3QP::SolveSingleProjection(const MatrixXd& U, const VectorXd& delta_c,
                                      const MatrixXd& E, const MatrixXd& F,
