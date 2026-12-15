@@ -496,7 +496,11 @@ void C3::SolveFinalRollout(const VectorXd& x0, const vector<MatrixXd>& G,
       .lambda_scaling = AnDn_,
       .gamma = options_.gamma,
       .dt = lcs_.dt()};
-  rollout_qp_->Solve(x0, data);
+  // If the LCP failed in the rollout, keep the base C3 solution
+  if (rollout_qp_->Solve(x0, data) ==
+      RolloutModeFixedQP::Status::kLcpFailed) {
+    return;
+  }
 
   // Replace the C3 solution with the mode-fixed QP solution (physical units)
   const auto& x = rollout_qp_->GetStateSolution();

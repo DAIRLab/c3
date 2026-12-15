@@ -99,7 +99,8 @@ struct C3Options {
   // Final rollout + mode-fixed QP (see c3_with_rollout.h). If true, after the
   // usual C3 solve the system is rolled out from x0 with the C3 inputs
   // (re-linearizing at every step), and a QP with the contact mode fixed by
-  // the rollout is solved. Its solution replaces the C3 solution.
+  // the rollout is solved. Its solution replaces the C3 solution. If the LCP
+  // solver fails during the rollout, the base C3 solution is kept.
   std::optional<bool> do_final_rollout = false;
   // Diagonal of the quadratic cost on the mode constraint slack variables
   // (one entry per contact variable). Required if do_final_rollout is true.

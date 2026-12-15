@@ -11,6 +11,7 @@
 
 #include "drake/common/find_runfiles.h"
 #include "drake/common/text_logging.h"
+#include "drake/solvers/moby_lcp_solver.h"
 
 namespace c3 {
 
@@ -27,7 +28,7 @@ LCSSimulateConfig DefaultRolloutLcpConfig() {
   LCSSimulateConfig config;
   config.regularized = true;
   config.min_exp = -16;
-  config.max_exp = -6;
+  config.max_exp = -2;
   return config;
 }
 
@@ -250,14 +251,42 @@ void RolloutModeFixedQP::AddLambdaBound(double bound,
   }
 }
 
-bool RolloutModeFixedQP::Solve(const VectorXd& x0, const C3Data& data) {
+RolloutModeFixedQP::Status RolloutModeFixedQP::Solve(const VectorXd& x0,
+                                                     const C3Data& data) {
   DRAKE_DEMAND(static_cast<int>(data.u.size()) == N_);
   DRAKE_DEMAND(static_cast<int>(data.x_desired.size()) == N_ + 1);
-  Rollout(x0, data);
-  return SolveQP(x0, data);
+  if (!Rollout(x0, data)) {
+    status_ = Status::kLcpFailed;
+  } else {
+    status_ = SolveQP(x0, data) ? Status::kSuccess : Status::kQpFailed;
+  }
+  return status_;
 }
 
-void RolloutModeFixedQP::Rollout(const VectorXd& x0, const C3Data& data) {
+bool RolloutModeFixedQP::SimulateStep(const LCS& lcs, const VectorXd& x,
+                                      const VectorXd& u,
+                                      const LCSSimulateConfig& config,
+                                      VectorXd* x_next, VectorXd* lambda) {
+  // Same as LCS::SimulateAndReturnForce, but reporting LCP failures instead
+  // of silently returning x.
+  drake::solvers::MobyLCPSolver<double> lcp_solver;
+  const VectorXd q = lcs.E()[0] * x + lcs.H()[0] * u + lcs.c()[0];
+  bool success;
+  if (config.regularized) {
+    success = lcp_solver.SolveLcpLemkeRegularized(
+        lcs.F()[0], q, lambda, config.min_exp, config.step_exp,
+        config.max_exp, config.piv_tol, config.zero_tol);
+  } else {
+    success = lcp_solver.SolveLcpLemke(lcs.F()[0], q, lambda, config.piv_tol,
+                                       config.zero_tol);
+  }
+  if (!success || !lambda->allFinite()) return false;
+  *x_next =
+      lcs.A()[0] * x + lcs.B()[0] * u + lcs.D()[0] * (*lambda) + lcs.d()[0];
+  return x_next->allFinite();
+}
+
+bool RolloutModeFixedQP::Rollout(const VectorXd& x0, const C3Data& data) {
   vector<MatrixXd> A(N_), B(N_), D(N_), E(N_), F(N_), H(N_);
   vector<VectorXd> d(N_), c(N_);
 
@@ -282,7 +311,14 @@ void RolloutModeFixedQP::Rollout(const VectorXd& x0, const C3Data& data) {
     c[i] = lcs.c()[0];
 
     // Solve the LCP and step the LCS
-    auto [x_next, lambda] = lcs.SimulateAndReturnForce(x_curr, u, lcp_config_);
+    VectorXd x_next, lambda;
+    if (!SimulateStep(lcs, x_curr, u, lcp_config_, &x_next, &lambda)) {
+      drake::log()->warn(
+          "C3: LCP solve failed at rollout step {}, falling back to the base "
+          "C3 solution.",
+          i);
+      return false;
+    }
     rollout_u_[i] = u;
     rollout_lambda_[i] = lambda;
 
@@ -291,6 +327,7 @@ void RolloutModeFixedQP::Rollout(const VectorXd& x0, const C3Data& data) {
   }
 
   rollout_lcs_ = LCS(A, B, D, d, E, F, H, c, data.dt);
+  return true;
 }
 
 MatrixXd RolloutModeFixedQP::QuaternionCenteredQ(int i,
@@ -413,8 +450,7 @@ bool RolloutModeFixedQP::SolveQP(const VectorXd& x0, const C3Data& data) {
   }
 
   const MathematicalProgramResult result = osqp_.Solve(prog_);
-  qp_success_ = result.is_success();
-  if (!qp_success_) {
+  if (!result.is_success()) {
     drake::log()->warn(
         "C3: mode-fixed rollout QP failed with status {}, falling back to the "
         "rollout trajectory.",

@@ -42,10 +42,21 @@ class LCSFactory;
  *
  * The mode-fixed QP is formulated in physical (unscaled) units of λ, so the
  * ADMM terms, which C3 stores in scaled units, are transformed accordingly.
- * If the QP fails, the solution falls back to the rollout trajectory.
+ *
+ * Fallbacks (see GetStatus()):
+ *  - If the LCP solver fails at any rollout step, the QP is not solved and C3
+ *    keeps its own (base) solution.
+ *  - If the QP fails, the solution falls back to the rollout trajectory.
  */
 class RolloutModeFixedQP {
  public:
+  enum class Status {
+    kNotRun,     // Solve has not been called
+    kSuccess,    // Solution is the mode-fixed QP solution
+    kLcpFailed,  // LCP failed in the rollout, C3 keeps its base solution
+    kQpFailed,   // QP failed, solution is the rollout trajectory
+  };
+
   /*! Data from the C3 solve needed by the rollout and mode-fixed QP. */
   struct C3Data {
     const std::vector<Eigen::VectorXd>& u;          // C3 input solution
@@ -96,11 +107,23 @@ class RolloutModeFixedQP {
 
   /*!
    * Runs the rollout from x0 and solves the mode-fixed QP.
-   * @return Whether the QP succeeded (otherwise the solution is the rollout).
+   * @return kSuccess, kLcpFailed (rollout aborted, QP not solved, solution
+   *         getters are stale) or kQpFailed (solution is the rollout).
    */
-  bool Solve(const Eigen::VectorXd& x0, const C3Data& data);
+  Status Solve(const Eigen::VectorXd& x0, const C3Data& data);
 
-  // Rollout results: N + 1 states, N inputs and forces.
+  /*!
+   * One rollout step: solves the LCP of the first time step of lcs at (x, u)
+   * and steps the dynamics.
+   * @return false if the LCP solver fails or the result is not finite.
+   */
+  static bool SimulateStep(const LCS& lcs, const Eigen::VectorXd& x,
+                           const Eigen::VectorXd& u,
+                           const LCSSimulateConfig& config,
+                           Eigen::VectorXd* x_next, Eigen::VectorXd* lambda);
+
+  // Rollout results: N + 1 states, N inputs and forces. If the LCP failed,
+  // only the steps before the failure are updated.
   const std::vector<Eigen::VectorXd>& GetRolloutStateTrajectory() const {
     return rollout_x_;
   }
@@ -130,13 +153,17 @@ class RolloutModeFixedQP {
     return slack_sol_;
   }
 
-  /*! Whether the mode-fixed QP succeeded in the last call to Solve. */
-  bool Succeeded() const { return qp_success_; }
+  /*! Status of the last call to Solve. */
+  Status GetStatus() const { return status_; }
+
+  /*! Whether the last call to Solve produced a mode-fixed QP solution. */
+  bool Succeeded() const { return status_ == Status::kSuccess; }
 
  private:
   void InitializeQP();
   void SetDefaultSolverOptions();
-  void Rollout(const Eigen::VectorXd& x0, const C3Data& data);
+  /*! Returns false if the LCP solver fails at some step. */
+  bool Rollout(const Eigen::VectorXd& x0, const C3Data& data);
   bool SolveQP(const Eigen::VectorXd& x0, const C3Data& data);
   Eigen::MatrixXd QuaternionCenteredQ(int i, const C3Data& data) const;
   void UseRolloutAsSolution();
@@ -197,7 +224,7 @@ class RolloutModeFixedQP {
   std::vector<Eigen::VectorXd> lambda_sol_;
   std::vector<Eigen::VectorXd> eta_sol_;
   std::vector<Eigen::VectorXd> slack_sol_;
-  bool qp_success_ = false;
+  Status status_ = Status::kNotRun;
 };
 
 }  // namespace c3

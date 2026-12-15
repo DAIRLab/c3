@@ -136,6 +136,15 @@ TYPED_TEST(C3WithRolloutTest, InvalidQuaternionIndicesThrow) {
   EXPECT_THROW(this->MakeSolver(), std::exception);
 }
 
+TYPED_TEST(C3WithRolloutTest, StatusAfterSolve) {
+  auto solver = this->MakeSolver();
+  EXPECT_EQ(solver->GetRolloutQP()->GetStatus(),
+            RolloutModeFixedQP::Status::kNotRun);
+  solver->Solve(this->x0);
+  EXPECT_EQ(solver->GetRolloutQP()->GetStatus(),
+            RolloutModeFixedQP::Status::kSuccess);
+}
+
 TYPED_TEST(C3WithRolloutTest, RolloutMatchesSimulation) {
   auto solver = this->MakeSolver();
   solver->Solve(this->x0);
@@ -236,6 +245,42 @@ TYPED_TEST(C3WithRolloutTest, ClosedLoopWithConstraints) {
   }
   solver->RemoveConstraints();
   EXPECT_NO_THROW(solver->Solve(x));
+}
+
+// A single-contact LCS where the LCP 0 ≤ λ ⊥ −λ + q ≥ 0 with q < 0 has no
+// solution, so the rollout step must report a failure.
+GTEST_TEST(RolloutSimulateStepTest, InfeasibleLcpFails) {
+  const Eigen::MatrixXd I = Eigen::MatrixXd::Identity(1, 1);
+  const Eigen::VectorXd one = Eigen::VectorXd::Ones(1);
+  const LCS lcs(I, I, I, 0 * one, I, -I, 0 * I, -one, 1, 0.01);
+  VectorXd x = -one;  // q = E x + H u + c = -2
+  VectorXd u = 0 * one;
+  VectorXd x_next, lambda;
+
+  c3::LCSSimulateConfig config;
+  EXPECT_FALSE(
+      RolloutModeFixedQP::SimulateStep(lcs, x, u, config, &x_next, &lambda));
+  config.regularized = true;
+  config.min_exp = -16;
+  config.max_exp = -6;
+  EXPECT_FALSE(
+      RolloutModeFixedQP::SimulateStep(lcs, x, u, config, &x_next, &lambda));
+}
+
+// For a solvable LCP, the step matches LCS::SimulateAndReturnForce.
+GTEST_TEST(RolloutSimulateStepTest, MatchesLcsSimulate) {
+  C3CartpoleProblem problem;
+  VectorXd x = problem.x0;
+  VectorXd u = Eigen::VectorXd::Constant(1, 0.3);
+  VectorXd x_next, lambda;
+  ASSERT_TRUE(RolloutModeFixedQP::SimulateStep(*problem.pSystem, x, u,
+                                               c3::LCSSimulateConfig(),
+                                               &x_next, &lambda));
+  auto [x_expected, lambda_expected] =
+      problem.pSystem->SimulateAndReturnForce(x, u);
+  EXPECT_TRUE(x_next.isApprox(x_expected));
+  EXPECT_TRUE(lambda.isApprox(lambda_expected));
+  EXPECT_GT(lambda.norm(), 0);  // the pole starts in contact with a wall
 }
 
 }  // namespace
