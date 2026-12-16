@@ -241,16 +241,6 @@ void RolloutModeFixedQP::RemoveConstraints() {
   user_constraints_.clear();
 }
 
-void RolloutModeFixedQP::AddLambdaBound(double bound,
-                                        const vector<int>& indices) {
-  DRAKE_DEMAND(bound >= 0);
-  for (int i = 0; i < N_; ++i) {
-    for (int idx : indices) {
-      prog_.AddBoundingBoxConstraint(0, bound, lambda_[i](idx));
-    }
-  }
-}
-
 RolloutModeFixedQP::Status RolloutModeFixedQP::Solve(const VectorXd& x0,
                                                      const C3Data& data) {
   DRAKE_DEMAND(static_cast<int>(data.u.size()) == N_);

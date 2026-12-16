@@ -93,8 +93,6 @@ struct C3Options {
   std::optional<std::vector<double>> u_eta_t;
   std::optional<std::vector<double>> u_eta;
 
-  std::optional<std::vector<double>> lambda_threshold;
-  std::optional<std::vector<double>> eta_threshold;
 
   // Final rollout + mode-fixed QP (see c3_with_rollout.h). If true, after the
   // usual C3 solve the system is rolled out from x0 with the C3 inputs
@@ -165,8 +163,6 @@ struct C3Options {
     a->Visit(DRAKE_NVP(u_eta_n));
     a->Visit(DRAKE_NVP(u_eta_t));
     a->Visit(DRAKE_NVP(u_eta));
-    a->Visit(DRAKE_NVP(lambda_threshold));
-    a->Visit(DRAKE_NVP(eta_threshold));
     a->Visit(DRAKE_NVP(do_final_rollout));
     a->Visit(DRAKE_NVP(rollout_slack_costs));
     a->Visit(DRAKE_NVP(rollout_active_lambda_tolerance));

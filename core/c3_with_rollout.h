@@ -102,8 +102,6 @@ class RolloutModeFixedQP {
   void AddForceConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
                           const Eigen::VectorXd& ub);
   void RemoveConstraints();
-  /*! 0 ≤ λᵢ ≤ bound (unscaled) for the given indices. */
-  void AddLambdaBound(double bound, const std::vector<int>& indices);
 
   /*!
    * Runs the rollout from x0 and solves the mode-fixed QP.
