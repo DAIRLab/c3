@@ -226,12 +226,22 @@ class C3 {
   }
 
   std::vector<Eigen::VectorXd> GetFullSolution() { return *z_sol_; }
+  /// Whether the last Solve fell back (SetFallbackSolution) because a QP
+  /// failed (unsuccessful status or exception) in any ADMM or final step, or
+  /// the final rollout's LCP or mode-fixed QP failed (do_final_rollout).
+  bool last_solve_failed() const { return last_solve_failed_; }
   std::vector<Eigen::VectorXd> GetStateSolution() { return *x_sol_; }
   Eigen::VectorXd GetFinalStateSolution() { return x_sol_final_; }
   std::vector<Eigen::VectorXd> GetForceSolution() { return *lambda_sol_; }
   std::vector<Eigen::VectorXd> GetInputSolution() { return *u_sol_; }
   std::vector<Eigen::VectorXd> GetDualDeltaSolution() { return *delta_sol_; }
   std::vector<Eigen::VectorXd> GetDualWSolution() { return *w_sol_; }
+  std::vector<Eigen::VectorXd> GetDesiredState() { return x_desired_; }
+  const LCS& GetLCS() const { return lcs_; }
+
+  bool GetPenalizeInputChange() const {
+    return options_.penalize_input_change.value_or(true);
+  }
 
   int GetZSize() const { return n_z_; }
 
@@ -257,6 +267,41 @@ class C3 {
    * do_final_rollout is false.
    */
   const RolloutModeFixedQP* GetRolloutQP() const { return rollout_qp_.get(); }
+
+  /*!
+   * A recorded solution: N + 1 states (the last is the QP's terminal state),
+   * N forces in physical (unscaled) units and N inputs.
+   */
+  struct RecordedSolution {
+    std::vector<Eigen::VectorXd> x;
+    std::vector<Eigen::VectorXd> lambda;
+    std::vector<Eigen::VectorXd> u;
+    int admm_iteration = -1;  // admm_iter for the final QP
+    bool is_final_solve = false;
+    bool qp_failed = false;   // the QP fell back (SetFallbackSolution)
+  };
+
+  /*!
+   * Debugging aid, off by default. When on, Solve() records the solution of
+   * every QP (each ADMM iteration, then the final QP) and the solution Solve()
+   * would return without the final rollout (GetFullSolution before it is
+   * replaced; with end_on_qp_step false, the half step). Costs a copy per QP.
+   */
+  void SetRecordIterates(bool record) { record_iterates_ = record; }
+  const std::vector<RecordedSolution>& GetQPIterates() const {
+    return qp_iterates_;
+  }
+  const RecordedSolution& GetPreRolloutSolution() const {
+    return pre_rollout_solution_;
+  }
+
+  // Seed ADMM with a nominal contact trajectory in internal solver units.
+  // The caller can obtain a feasible seed by forward contact simulation.
+  void SetInitialProjection(const std::vector<Eigen::VectorXd>& trajectory) {
+    DRAKE_DEMAND(static_cast<int>(trajectory.size()) == N_);
+    for (const auto& z : trajectory) DRAKE_DEMAND(z.size() == n_z_);
+    initial_projection_ = trajectory;
+  }
 
  protected:
   /// @param lcs      Parameters defining the LCS.
@@ -448,13 +493,23 @@ class C3 {
       const drake::solvers::MathematicalProgramResult& result,
       int admm_iteration, bool is_final_solve);
 
+  /// Sets a fallback solution when the QP solver fails. Sets all states to
+  /// the current state x0 and all forces to zero, and keeps the previous
+  /// solve's inputs (zero before the first successful solve).
+  virtual void SetFallbackSolution(const Eigen::VectorXd& x0,
+                                   bool is_final_solve);
+
   LCS lcs_;
   double AnDn_ = 1.0;  // Scaling factor for lambdas
   CostMatrices cost_matrices_;
   std::vector<Eigen::VectorXd> x_desired_;
   std::vector<Eigen::VectorXd> u_desired_;
+  std::vector<Eigen::VectorXd> initial_projection_;
   const C3Options options_;
   double solve_time_ = 0;
+  bool last_solve_failed_ = false;
+  // The inputs before the current Solve (zero before the first).
+  std::vector<Eigen::VectorXd> previous_u_sol_;
   bool h_is_zero_;
 
   // Lambda matching cost/target
@@ -498,6 +553,14 @@ class C3 {
 
   // Final rollout + mode-fixed QP, only created if do_final_rollout is true
   std::unique_ptr<RolloutModeFixedQP> rollout_qp_;
+
+  // SetRecordIterates
+  bool record_iterates_ = false;
+  std::vector<RecordedSolution> qp_iterates_;
+  RecordedSolution pre_rollout_solution_;
+  RecordedSolution RecordCurrentSolution(int admm_iteration,
+                                         bool is_final_solve,
+                                         bool qp_failed) const;
 
  private:
   /*!

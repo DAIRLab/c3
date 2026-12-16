@@ -7,6 +7,7 @@
 #include <drake/common/find_runfiles.h>
 #include <omp.h>
 
+#include "common/logging_utils.hpp"
 #include "lcs.h"
 #include "solver_options_io.h"
 
@@ -31,10 +32,10 @@ using drake::solvers::OsqpSolver;
 using drake::solvers::OsqpSolverDetails;
 using drake::solvers::Solve;
 
-C3::CostMatrices::CostMatrices(const std::vector<Eigen::MatrixXd>& Q,
-                               const std::vector<Eigen::MatrixXd>& R,
-                               const std::vector<Eigen::MatrixXd>& G,
-                               const std::vector<Eigen::MatrixXd>& U) {
+C3::CostMatrices::CostMatrices(const vector<MatrixXd>& Q,
+                               const vector<MatrixXd>& R,
+                               const vector<MatrixXd>& G,
+                               const vector<MatrixXd>& U) {
   this->Q = Q;
   this->R = R;
   this->G = G;
@@ -82,19 +83,19 @@ C3::C3(const LCS& lcs, const CostMatrices& costs,
   u_ = vector<drake::solvers::VectorXDecisionVariable>();
   lambda_ = vector<drake::solvers::VectorXDecisionVariable>();
 
-  z_sol_ = std::make_unique<std::vector<VectorXd>>();
-  x_sol_ = std::make_unique<std::vector<VectorXd>>();
-  lambda_sol_ = std::make_unique<std::vector<VectorXd>>();
-  u_sol_ = std::make_unique<std::vector<VectorXd>>();
-  w_sol_ = std::make_unique<std::vector<VectorXd>>();
-  delta_sol_ = std::make_unique<std::vector<VectorXd>>();
+  z_sol_ = std::make_unique<vector<VectorXd>>();
+  x_sol_ = std::make_unique<vector<VectorXd>>();
+  lambda_sol_ = std::make_unique<vector<VectorXd>>();
+  u_sol_ = std::make_unique<vector<VectorXd>>();
+  w_sol_ = std::make_unique<vector<VectorXd>>();
+  delta_sol_ = std::make_unique<vector<VectorXd>>();
   for (int i = 0; i < N_; ++i) {
-    x_sol_->push_back(Eigen::VectorXd::Zero(n_x_));
-    lambda_sol_->push_back(Eigen::VectorXd::Zero(n_lambda_));
-    u_sol_->push_back(Eigen::VectorXd::Zero(n_u_));
-    z_sol_->push_back(Eigen::VectorXd::Zero(n_z_));
-    w_sol_->push_back(Eigen::VectorXd::Zero(n_z_));
-    delta_sol_->push_back(Eigen::VectorXd::Zero(n_z_));
+    x_sol_->push_back(VectorXd::Zero(n_x_));
+    lambda_sol_->push_back(VectorXd::Zero(n_lambda_));
+    u_sol_->push_back(VectorXd::Zero(n_u_));
+    z_sol_->push_back(VectorXd::Zero(n_z_));
+    w_sol_->push_back(VectorXd::Zero(n_z_));
+    delta_sol_->push_back(VectorXd::Zero(n_z_));
   }
 
   z_.resize(N_);
@@ -203,13 +204,11 @@ C3::C3(const LCS& lcs, const CostMatrices& costs,
 
 C3::CostMatrices C3::CreateCostMatricesFromC3Options(const C3Options& options,
                                                      int N) {
-  std::vector<Eigen::MatrixXd> Q;  // State cost matrices.
-  std::vector<Eigen::MatrixXd> R;  // Input cost matrices.
+  vector<MatrixXd> Q;  // State cost matrices.
+  vector<MatrixXd> R;  // Input cost matrices.
 
-  std::vector<MatrixXd> G(N,
-                          options.G);  // State-input cross-term matrices.
-  std::vector<MatrixXd> U(N,
-                          options.U);  // Constraint matrices.
+  vector<MatrixXd> G(N, options.G);  // State-input cross-term matrices.
+  vector<MatrixXd> U(N, options.U);  // Constraint matrices.
 
   double discount_factor = 1.0;
   for (int i = 0; i < N; ++i) {
@@ -252,12 +251,29 @@ void C3::UpdateLCS(const LCS& lcs) {
   }
 }
 
-const std::vector<drake::solvers::LinearEqualityConstraint*>&
+const vector<drake::solvers::LinearEqualityConstraint*>&
 C3::GetDynamicConstraints() {
   return dynamics_constraints_;
 }
 
-void C3::UpdateTarget(const std::vector<Eigen::VectorXd>& x_des) {
+void C3::AddAccelerationCost(int n_q, int n_v, double weight) {
+  DRAKE_DEMAND(n_q >= 0 && n_v > 0 && n_q + n_v <= n_x_);
+  // (v[i] - v[i+1])' (v[i] - v[i+1]) as a quadratic in [v[i]; v[i+1]].
+  MatrixXd cost_matrix = MatrixXd::Zero(2 * n_v, 2 * n_v);
+  cost_matrix.block(0, 0, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
+  cost_matrix.block(n_v, n_v, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
+  cost_matrix.block(n_v, 0, n_v, n_v) = -MatrixXd::Identity(n_v, n_v);
+  cost_matrix.block(0, n_v, n_v, n_v) = -MatrixXd::Identity(n_v, n_v);
+  for (int i = 0; i < N_; ++i) {
+    drake::solvers::VariableRefList vars;
+    vars.push_back(x_.at(i).segment(n_q, n_v));
+    vars.push_back(x_.at(i + 1).segment(n_q, n_v));
+    prog_.AddQuadraticCost(2 * weight * cost_matrix, VectorXd::Zero(2 * n_v),
+                           drake::solvers::ConcatenateVariableRefList(vars));
+  }
+}
+
+void C3::UpdateTarget(const vector<VectorXd>& x_des) {
   x_desired_ = x_des;
   for (int i = 0; i < N_ + 1; ++i) {
     target_costs_[i]->UpdateCoefficients(
@@ -346,35 +362,6 @@ void C3::UpdateEETrackingTargetAndCost(std::vector<Eigen::VectorXd> ee_tracking_
 }
 
 
-void C3::AddAccelerationCost(int n_q, int n_v, double weight) {
-  DRAKE_DEMAND(n_q + n_v == n_x_);
-  // (v[i] - v[i+1])' Q_v (v[i] - v[i+1]) = v[i]' Q_v v[i] - 2v[i]' Q_v v[i+1] + v[i+1]' Q_v v[i+1]
-  for (int i = 0; i < N_; ++i) {
-
-    /* [Q, -Q
-        -Q, Q] */
-    MatrixXd cost_matrix(MatrixXd::Zero(2*n_v, 2*n_v));
-    // cost_matrix.block(0, 0, n_v, n_v) = cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
-    // cost_matrix.block(n_v, n_v, n_v, n_v) = cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
-    // cost_matrix.block(n_v, 0, n_v, n_v) = -1 * cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
-    // cost_matrix.block(0, n_v, n_v, n_v) = -1 * cost_matrices_.Q.at(i).block(n_q, n_q, n_v, n_v);
-
-    cost_matrix.block(0, 0, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
-    cost_matrix.block(n_v, n_v, n_v, n_v) = MatrixXd::Identity(n_v, n_v);
-    cost_matrix.block(n_v, 0, n_v, n_v) = -1 * MatrixXd::Identity(n_v, n_v);
-    cost_matrix.block(0, n_v, n_v, n_v) = -1 * MatrixXd::Identity(n_v, n_v);
-
-    drake::solvers::VariableRefList vars;
-    vars.push_back(x_.at(i).segment(n_q, n_v));
-    vars.push_back(x_.at(i+1).segment(n_q, n_v));
-    drake::solvers::VectorXDecisionVariable z = drake::solvers::ConcatenateVariableRefList(vars);
-
-    prog_.AddQuadraticCost(
-        2 * weight * cost_matrix, VectorXd::Zero(2*n_v), z
-    );
-  }
-  
-} 
 
 
 const std::vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {
@@ -382,6 +369,10 @@ const std::vector<drake::solvers::QuadraticCost*>& C3::GetTargetCost() {
 }
 
 void C3::Solve(const VectorXd& x0) {
+  drake::log()->debug("C3::Solve called");
+  last_solve_failed_ = false;
+  // The fallback inputs if the final rollout's LCP fails (SolveFinalRollout).
+  previous_u_sol_ = *u_sol_;
   auto start = std::chrono::high_resolution_clock::now();
   // Set the initial state constraint
   if (initial_state_constraint_) {
@@ -397,11 +388,12 @@ void C3::Solve(const VectorXd& x0) {
 
   // Set the initial force constraint
   if (h_is_zero_ == 1) {  // No dependence on u, so just simulate passive system
-    drake::solvers::MobyLCPSolver<double> LCPSolver;
+    drake::solvers::MobyLcpSolver LcpSolver;
     VectorXd lambda0;
-    LCPSolver.SolveLcpLemke(lcs_.F()[0], lcs_.E()[0] * x0 + lcs_.c()[0],
+    LcpSolver.SolveLcpLemke(lcs_.F()[0], lcs_.E()[0] * x0 + lcs_.c()[0],
                             &lambda0);
-    // Force constraints to be updated before every solve if no dependence on u
+    // Force constraints to be updated before every solve if no dependence on
+    // u
     if (initial_force_constraint_) {
       initial_force_constraint_->UpdateCoefficients(
           MatrixXd::Identity(n_lambda_, n_lambda_), lambda0);
@@ -416,13 +408,13 @@ void C3::Solve(const VectorXd& x0) {
 
   // Input target used in the QP costs (also needed by the final rollout QP)
   vector<VectorXd> u_target(N_, VectorXd::Zero(n_u_));
-  if (options_.penalize_input_change.value_or(false)) {
+  if (options_.penalize_input_change.value_or(true)) {
     u_target = *u_sol_;
   } else if (static_cast<int>(u_desired_.size()) == N_) {
     u_target = u_desired_;
   }
 
-  if (options_.penalize_input_change.value_or(false)) {
+  if (options_.penalize_input_change.value_or(true)) {
     for (int i = 0; i < N_; ++i) {
       // Penalize deviation from previous input solution:  input cost is
       // (u-u_prev)' * R * (u-u_prev).
@@ -436,9 +428,13 @@ void C3::Solve(const VectorXd& x0) {
   if (options_.delta_option == 1) {
     delta_init.head(n_x_) = x0;
   }
-  std::vector<VectorXd> delta(N_, delta_init);
-  std::vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
+  vector<VectorXd> delta(N_, delta_init);
+  if (!initial_projection_.empty()) delta = initial_projection_;
+  vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
   vector<MatrixXd> G = cost_matrices_.G;
+
+  qp_iterates_.clear();
+  drake::log()->debug("C3::Solve starting ADMM iterations.");
 
   for (int iter = 0; iter < options_.admm_iter; iter++) {
     ADMMStep(x0, &delta, &w, &G, iter);
@@ -455,6 +451,7 @@ void C3::Solve(const VectorXd& x0) {
   *delta_sol_ = delta;
 
   if (!options_.end_on_qp_step) {
+    drake::log()->debug("C3::Solve compute a half step.");
     *z_sol_ = delta;
     z_sol_->at(0).segment(0, n_x_) = x0;
     x_sol_->at(0) = x0;
@@ -473,6 +470,11 @@ void C3::Solve(const VectorXd& x0) {
     z_sol_->at(i).segment(n_x_, n_lambda_) *= AnDn_;
   }
 
+  if (record_iterates_) {
+    // z_sol_'s λ is already unscaled here.
+    pre_rollout_solution_ = RecordCurrentSolution(options_.admm_iter, true,
+                                                  last_solve_failed_);
+  }
   if (rollout_qp_) SolveFinalRollout(x0, G, WD, u_target);
 
   auto finish = std::chrono::high_resolution_clock::now();
@@ -480,6 +482,7 @@ void C3::Solve(const VectorXd& x0) {
   solve_time_ =
       std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
       1e6;
+  drake::log()->debug("C3::Solve completed in {} seconds.", solve_time_);
 }
 
 void C3::SolveFinalRollout(const VectorXd& x0, const vector<MatrixXd>& G,
@@ -496,9 +499,12 @@ void C3::SolveFinalRollout(const VectorXd& x0, const vector<MatrixXd>& G,
       .lambda_scaling = AnDn_,
       .gamma = options_.gamma,
       .dt = lcs_.dt()};
-  // If the LCP failed in the rollout, keep the base C3 solution
-  if (rollout_qp_->Solve(x0, data) ==
-      RolloutModeFixedQP::Status::kLcpFailed) {
+  // If the LCP failed in the rollout or the mode-fixed QP failed, fall back
+  // as for a failed C3 QP: hold x0 with the previous solve's inputs, and flag
+  // the solve as failed (last_solve_failed).
+  if (rollout_qp_->Solve(x0, data) != RolloutModeFixedQP::Status::kSuccess) {
+    *u_sol_ = previous_u_sol_;
+    SetFallbackSolution(x0, /*is_final_solve=*/true);
     return;
   }
 
@@ -537,6 +543,7 @@ void C3::ADMMStep(const VectorXd& x0, vector<VectorXd>* delta,
     ZW[i] = w->at(i) + z[i];
   }
 
+  drake::log()->debug("C3::ADMMStep SolveProjection step.");
   if (cost_matrices_.U[0].isZero(0)) {
     *delta = SolveProjection(*G, ZW, admm_iteration);
   } else {
@@ -550,7 +557,7 @@ void C3::ADMMStep(const VectorXd& x0, vector<VectorXd>* delta,
   }
 }
 
-void C3::SetInitialGuessQP(const Eigen::VectorXd& x0, int admm_iteration) {
+void C3::SetInitialGuessQP(const VectorXd& x0, int admm_iteration) {
   prog_.SetInitialGuess(x_[0], x0);
   if (!warm_start_ || admm_iteration == 0)
     return;  // No warm start for the first iteration
@@ -586,6 +593,8 @@ void C3::StoreQPResults(const MathematicalProgramResult& result,
 
   if (!warm_start_)
     return;  // No warm start, so no need to update warm start parameters
+
+  drake::log()->trace("C3::StoreQPResults storing warm start values.");
   for (int i = 0; i < N_ + 1; ++i) {
     if (i < N_) {
       warm_start_x_[admm_iteration][i] = result.GetSolution(x_[i]);
@@ -603,20 +612,82 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
   AddAugmentedCost(G, WD, delta, is_final_solve);
   SetInitialGuessQP(x0, admm_iteration);
 
-  MathematicalProgramResult result = osqp_.Solve(prog_);
-
-  if (!result.is_success()) {
-    const auto& details = result.get_solver_details<drake::solvers::OsqpSolver>();
-    
-    drake::log()->warn("OSQP Status: {}", details.status_val); 
-    drake::log()->warn("Iterations: {}", details.iter);
-    drake::log()->warn("Primal Res: {}", details.primal_res);
-    drake::log()->warn("Dual Res: {}", details.dual_res);
+  drake::log()->trace("C3::SolveQP calling solver.");
+  bool qp_ok = false;
+  try {
+    MathematicalProgramResult result = osqp_.Solve(prog_);
+    qp_ok = result.is_success();
+    if (!result.is_success()) {
+      const auto& details =
+          result.get_solver_details<drake::solvers::OsqpSolver>();
+      drake::log()->warn(
+          "C3::SolveQP failed to solve the QP with status: {} (OSQP status "
+          "{}, iter {}, primal res {}, dual res {})",
+          result.get_solution_result(), details.status_val, details.iter,
+          details.primal_res, details.dual_res);
+      SetFallbackSolution(x0, is_final_solve);
+    } else {
+      StoreQPResults(result, admm_iteration, is_final_solve);
+    }
+  } catch (const std::exception& e) {
+    drake::log()->error("C3::SolveQP failed with exception: {}", e.what());
+    SetFallbackSolution(x0, is_final_solve);
   }
 
-  StoreQPResults(result, admm_iteration, is_final_solve);
+  if (record_iterates_) {
+    // z_sol_ holds this QP's solution (or the fallback), λ in scaled units.
+    const bool failed = !qp_ok;
+    RecordedSolution r = RecordCurrentSolution(admm_iteration, is_final_solve,
+                                               failed);
+    if (failed) r.x[N_] = x0;
+    for (auto& lambda : r.lambda) lambda *= AnDn_;
+    qp_iterates_.push_back(std::move(r));
+  }
 
   return *z_sol_;
+}
+
+C3::RecordedSolution C3::RecordCurrentSolution(int admm_iteration,
+                                               bool is_final_solve,
+                                               bool qp_failed) const {
+  RecordedSolution r;
+  r.admm_iteration = admm_iteration;
+  r.is_final_solve = is_final_solve;
+  r.qp_failed = qp_failed;
+  r.x.reserve(N_ + 1);
+  for (int i = 0; i < N_; ++i) {
+    r.x.push_back(z_sol_->at(i).segment(0, n_x_));
+    r.lambda.push_back(z_sol_->at(i).segment(n_x_, n_lambda_));
+    r.u.push_back(z_sol_->at(i).segment(n_x_ + n_lambda_, n_u_));
+  }
+  r.x.push_back(x_sol_final_.size() == n_x_ ? x_sol_final_
+                                            : Eigen::VectorXd(r.x.back()));
+  return r;
+}
+
+/// When the QP solver fails to find a solution (either returns an
+/// unsuccessful status or throws an exception), we fall back to holding the
+/// current state with the previous solve's inputs. Zero inputs would drop
+/// the commanded effort (e.g. a grasp force) for a whole control period.
+/// Specifically:
+///   - x is set to x0 (current robot state) for all time steps
+///   - u keeps the last successful solve's inputs (u_sol_, zero before any)
+///   - lambda is set to zero for all time steps
+void C3::SetFallbackSolution(const VectorXd& x0, bool is_final_solve) {
+  last_solve_failed_ = true;
+  drake::log()->warn(
+      "C3::SetFallbackSolution: Using current state with the previous "
+      "inputs as fallback.");
+  for (int i = 0; i < N_; ++i) {
+    if (is_final_solve) {
+      x_sol_->at(i) = x0;
+      lambda_sol_->at(i) = VectorXd::Zero(n_lambda_);
+      // u_sol_->at(i) is left as the previous solve's input.
+    }
+    z_sol_->at(i).segment(0, n_x_) = x0;
+    z_sol_->at(i).segment(n_x_, n_lambda_) = VectorXd::Zero(n_lambda_);
+    z_sol_->at(i).segment(n_x_ + n_lambda_, n_u_) = u_sol_->at(i);
+  }
 }
 
 void C3::AddAugmentedCost(const vector<MatrixXd>& G, const vector<VectorXd>& WD,
@@ -641,7 +712,7 @@ vector<VectorXd> C3::SolveProjection(const vector<MatrixXd>& U,
   if (options_.num_threads > 0) {
     omp_set_dynamic(0);  // Explicitly disable dynamic teams
     omp_set_num_threads(options_.num_threads);  // Set number of threads
-    omp_set_nested(0);
+    omp_set_max_active_levels(1);  // Limit to one level of parallelism
     omp_set_schedule(omp_sched_static, 0);
   }
 
@@ -671,8 +742,7 @@ vector<VectorXd> C3::SolveProjection(const vector<MatrixXd>& U,
   return deltaProj;
 }
 
-void C3::AddLinearConstraint(const Eigen::MatrixXd& A,
-                             const VectorXd& lower_bound,
+void C3::AddLinearConstraint(const MatrixXd& A, const VectorXd& lower_bound,
                              const VectorXd& upper_bound,
                              ConstraintVariable constraint) {
   if (rollout_qp_) {
@@ -685,34 +755,43 @@ void C3::AddLinearConstraint(const Eigen::MatrixXd& A,
     }
   }
 
-  if (constraint == 1) {
-    for (int i = 1; i < N_; ++i) {
-      user_constraints_.push_back(
-          prog_.AddLinearConstraint(A, lower_bound, upper_bound, x_.at(i)));
-    }
-  }
 
-  if (constraint == 2) {
-    for (int i = 0; i < N_; ++i) {
-      user_constraints_.push_back(
-          prog_.AddLinearConstraint(A, lower_bound, upper_bound, u_.at(i)));
-    }
-  }
-
-  if (constraint == 3) {
-    for (int i = 0; i < N_; ++i) {
-      user_constraints_.push_back(prog_.AddLinearConstraint(
-          A, lower_bound, upper_bound, lambda_.at(i)));
-    }
+  DRAKE_DEMAND(lower_bound.size() == A.rows());
+  DRAKE_DEMAND(upper_bound.size() == A.rows());
+  switch (constraint) {
+    case ConstraintVariable::STATE:
+      DRAKE_DEMAND(A.cols() == n_x_);
+      // Every planned state, the terminal one included (x_0 is fixed).
+      for (int i = 1; i <= N_; ++i) {
+        user_constraints_.push_back(
+            prog_.AddLinearConstraint(A, lower_bound, upper_bound, x_.at(i)));
+      }
+      break;
+    case ConstraintVariable::INPUT:
+      DRAKE_DEMAND(A.cols() == n_u_);
+      for (int i = 0; i < N_; ++i) {
+        user_constraints_.push_back(
+            prog_.AddLinearConstraint(A, lower_bound, upper_bound, u_.at(i)));
+      }
+      break;
+    case ConstraintVariable::FORCE:
+      DRAKE_DEMAND(A.cols() == n_lambda_);
+      for (int i = 0; i < N_; ++i) {
+        user_constraints_.push_back(prog_.AddLinearConstraint(
+            A, lower_bound, upper_bound, lambda_.at(i)));
+      }
+      break;
+    default:
+      throw std::invalid_argument("Invalid constraint variable type.");
   }
 }
 
 void C3::AddLinearConstraint(const Eigen::RowVectorXd& A, double lower_bound,
                              double upper_bound,
                              ConstraintVariable constraint) {
-  Eigen::VectorXd lb(1);
+  VectorXd lb(1);
   lb << lower_bound;
-  Eigen::VectorXd ub(1);
+  VectorXd ub(1);
   ub << upper_bound;
   AddLinearConstraint(A, lb, ub, constraint);
 }
@@ -725,7 +804,7 @@ void C3::RemoveConstraints() {
   if (rollout_qp_) rollout_qp_->RemoveConstraints();
 }
 
-const std::vector<LinearConstraintBinding>& C3::GetLinearConstraints() {
+const vector<LinearConstraintBinding>& C3::GetLinearConstraints() {
   return user_constraints_;
 }
 

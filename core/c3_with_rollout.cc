@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <string>
 #include <utility>
 
 #include "multibody/lcs_factory.h"
@@ -32,23 +33,23 @@ LCSSimulateConfig DefaultRolloutLcpConfig() {
   return config;
 }
 
-VectorXd GetSlackCosts(const C3Options& options, int n_lambda) {
-  if (!options.rollout_slack_costs.has_value()) {
-    throw std::runtime_error(
-        "C3Options: do_final_rollout is true, but rollout_slack_costs is not "
-        "set.");
+VectorXd GetSlackCosts(const std::optional<std::vector<double>>& option,
+                       const std::string& name, int n_lambda) {
+  if (!option.has_value()) {
+    throw std::runtime_error(fmt::format(
+        "C3Options: do_final_rollout is true, but {} is not set.", name));
   }
-  const auto& costs = options.rollout_slack_costs.value();
+  const auto& costs = option.value();
   if (static_cast<int>(costs.size()) != n_lambda) {
     throw std::runtime_error(fmt::format(
-        "C3Options: rollout_slack_costs has size {}, expected {} (one entry "
-        "per contact variable).",
-        costs.size(), n_lambda));
+        "C3Options: {} has size {}, expected {} (one entry per contact "
+        "variable).",
+        name, costs.size(), n_lambda));
   }
   VectorXd slack_costs = Eigen::Map<const VectorXd>(costs.data(), n_lambda);
   if (n_lambda > 0 && slack_costs.minCoeff() < 0) {
     throw std::runtime_error(
-        "C3Options: rollout_slack_costs must be non-negative.");
+        fmt::format("C3Options: {} must be non-negative.", name));
   }
   return slack_costs;
 }
@@ -67,7 +68,11 @@ RolloutModeFixedQP::RolloutModeFixedQP(int N, int n_x, int n_lambda, int n_u,
       augmented_cost_on_contacts_only_(augmented_cost_on_contacts_only),
       active_lambda_tolerance_(
           options.rollout_active_lambda_tolerance.value_or(1e-5)),
-      slack_costs_(GetSlackCosts(options, n_lambda)),
+      lambda_slack_costs_(GetSlackCosts(options.rollout_lambda_slack_costs,
+                                        "rollout_lambda_slack_costs",
+                                        n_lambda)),
+      eta_slack_costs_(GetSlackCosts(options.rollout_eta_slack_costs,
+                                     "rollout_eta_slack_costs", n_lambda)),
       lcp_config_(DefaultRolloutLcpConfig()),
       lcs_factory_(lcs_factory),
       quaternion_indices_(
@@ -89,7 +94,11 @@ RolloutModeFixedQP::RolloutModeFixedQP(int N, int n_x, int n_lambda, int n_u,
   u_sol_.assign(N_, VectorXd::Zero(n_u_));
   lambda_sol_.assign(N_, VectorXd::Zero(n_lambda_));
   eta_sol_.assign(N_, VectorXd::Zero(n_lambda_));
-  slack_sol_.assign(N_, VectorXd::Zero(n_lambda_));
+  lambda_slack_sol_.assign(N_, VectorXd::Zero(n_lambda_));
+  eta_slack_sol_.assign(N_, VectorXd::Zero(n_lambda_));
+  state_slack_lo_.resize(N_);
+  state_slack_hi_.resize(N_);
+  state_slack_used_.assign(N_, 0);
 
   InitializeQP();
   SetDefaultSolverOptions();
@@ -104,8 +113,10 @@ void RolloutModeFixedQP::InitializeQP() {
     u_.push_back(prog_.NewContinuousVariables(n_u_, "u" + std::to_string(i)));
     eta_.push_back(
         prog_.NewContinuousVariables(n_lambda_, "eta" + std::to_string(i)));
-    slack_.push_back(
-        prog_.NewContinuousVariables(n_lambda_, "slack" + std::to_string(i)));
+    lambda_slack_.push_back(prog_.NewContinuousVariables(
+        n_lambda_, "lambda_slack" + std::to_string(i)));
+    eta_slack_.push_back(prog_.NewContinuousVariables(
+        n_lambda_, "eta_slack" + std::to_string(i)));
   }
 
   // Initial state constraint (placeholder)
@@ -134,37 +145,39 @@ void RolloutModeFixedQP::InitializeQP() {
             .evaluator();
   }
 
-  // Mode constraints on [λ; η; ε], with rows (for each contact j)
-  //   λⱼ + εⱼ,  λⱼ − εⱼ,  ηⱼ + εⱼ,  ηⱼ − εⱼ
+  // Mode constraints on [λ; η; ε_λ; ε_η], with rows (for each contact j)
+  //   λⱼ + ε_λⱼ,  λⱼ − ε_λⱼ,  ηⱼ + ε_ηⱼ,  ηⱼ − ε_ηⱼ
   // The bounds set in SolveQP select the mode. Initially unconstrained.
   const int m = n_lambda_;
   const MatrixXd I = MatrixXd::Identity(m, m);
-  mode_constraint_A_ = MatrixXd::Zero(4 * m, 3 * m);
+  mode_constraint_A_ = MatrixXd::Zero(4 * m, 4 * m);
   mode_constraint_A_.block(0, 0, m, m) = I;
   mode_constraint_A_.block(0, 2 * m, m, m) = I;
   mode_constraint_A_.block(m, 0, m, m) = I;
   mode_constraint_A_.block(m, 2 * m, m, m) = -I;
   mode_constraint_A_.block(2 * m, m, m, m) = I;
-  mode_constraint_A_.block(2 * m, 2 * m, m, m) = I;
+  mode_constraint_A_.block(2 * m, 3 * m, m, m) = I;
   mode_constraint_A_.block(3 * m, m, m, m) = I;
-  mode_constraint_A_.block(3 * m, 2 * m, m, m) = -I;
+  mode_constraint_A_.block(3 * m, 3 * m, m, m) = -I;
   mode_constraints_.resize(N_);
   for (int i = 0; i < N_; ++i) {
     mode_constraints_[i] =
         prog_
-            .AddLinearConstraint(mode_constraint_A_,
-                                 VectorXd::Constant(4 * m, -kInf),
-                                 VectorXd::Constant(4 * m, kInf),
-                                 {lambda_[i], eta_[i], slack_[i]})
+            .AddLinearConstraint(
+                mode_constraint_A_, VectorXd::Constant(4 * m, -kInf),
+                VectorXd::Constant(4 * m, kInf),
+                {lambda_[i], eta_[i], lambda_slack_[i], eta_slack_[i]})
             .evaluator();
-    prog_.AddBoundingBoxConstraint(0, kInf, slack_[i]);
+    prog_.AddBoundingBoxConstraint(0, kInf, lambda_slack_[i]);
+    prog_.AddBoundingBoxConstraint(0, kInf, eta_slack_[i]);
   }
 
   // Costs (coefficients set in SolveQP)
   target_costs_.resize(N_ + 1);
   input_costs_.resize(N_);
   augmented_costs_.resize(N_);
-  const MatrixXd slack_hessian = 2 * slack_costs_.asDiagonal();
+  const MatrixXd lambda_slack_hessian = 2 * lambda_slack_costs_.asDiagonal();
+  const MatrixXd eta_slack_hessian = 2 * eta_slack_costs_.asDiagonal();
   for (int i = 0; i < N_ + 1; ++i) {
     target_costs_[i] =
         prog_
@@ -177,8 +190,10 @@ void RolloutModeFixedQP::InitializeQP() {
             .AddQuadraticCost(MatrixXd::Zero(n_u_, n_u_), VectorXd::Zero(n_u_),
                               u_[i], true)
             .evaluator();
-    prog_.AddQuadraticCost(slack_hessian, VectorXd::Zero(n_lambda_),
-                           slack_[i], true);
+    prog_.AddQuadraticCost(lambda_slack_hessian, VectorXd::Zero(n_lambda_),
+                           lambda_slack_[i], true);
+    prog_.AddQuadraticCost(eta_slack_hessian, VectorXd::Zero(n_lambda_),
+                           eta_slack_[i], true);
 
     // ADMM augmented Lagrangian term on z = [x, λ, u] or [x, λ, u, η] (C3+)
     drake::solvers::VariableRefList z_vars = {x_[i], lambda_[i], u_[i]};
@@ -212,8 +227,42 @@ void RolloutModeFixedQP::SetDefaultSolverOptions() {
 void RolloutModeFixedQP::AddStateConstraint(const MatrixXd& A,
                                             const VectorXd& lb,
                                             const VectorXd& ub) {
-  for (int i = 1; i < N_; ++i) {
-    user_constraints_.push_back(prog_.AddLinearConstraint(A, lb, ub, x_[i]));
+  // As C3::AddLinearConstraint: every planned state, the terminal one
+  // included. Elastic here: with the contact mode hard on the forces, a hard
+  // state limit can be unreachable from x0 (a joint already past its
+  // velocity limit, which the effort limits cannot stop within a step), and
+  // the QP would be infeasible. Each row's violation s >= 0 costs
+  // kStateViolationLinearCost s + kStateViolationQuadraticCost s², far above
+  // the tracking costs' pull, so it acts as hard whenever it can be met.
+  const int rows = A.rows();
+  for (int i = 1; i <= N_; ++i) {
+    const int k = i - 1;
+    while (state_slack_used_[k] + rows > static_cast<int>(state_slack_lo_[k].size())) {
+      auto lo = prog_.NewContinuousVariables(1, "state_slack_lo")(0);
+      auto hi = prog_.NewContinuousVariables(1, "state_slack_hi")(0);
+      for (const auto& s : {lo, hi}) {
+        prog_.AddBoundingBoxConstraint(0, kInf, s);
+        prog_.AddLinearCost(kStateViolationLinearCost * s);
+        prog_.AddQuadraticCost(kStateViolationQuadraticCost * s * s, true);
+      }
+      state_slack_lo_[k].push_back(lo);
+      state_slack_hi_[k].push_back(hi);
+    }
+    drake::solvers::VectorXDecisionVariable lo(rows), hi(rows);
+    for (int r = 0; r < rows; ++r) {
+      lo(r) = state_slack_lo_[k][state_slack_used_[k] + r];
+      hi(r) = state_slack_hi_[k][state_slack_used_[k] + r];
+    }
+    state_slack_used_[k] += rows;
+    const MatrixXd I = MatrixXd::Identity(rows, rows);
+    MatrixXd A_lo(rows, A.cols() + rows), A_hi(rows, A.cols() + rows);
+    A_lo << A, I;   // A x + s_lo >= lb
+    A_hi << A, -I;  // A x - s_hi <= ub
+    user_constraints_.push_back(prog_.AddLinearConstraint(
+        A_lo, lb, VectorXd::Constant(rows, kInf), {x_[i], lo}));
+    user_constraints_.push_back(prog_.AddLinearConstraint(
+        A_hi, VectorXd::Constant(rows, -kInf), ub, {x_[i], hi}));
+    state_slack_rows_.push_back({lo, hi});
   }
 }
 
@@ -239,6 +288,10 @@ void RolloutModeFixedQP::RemoveConstraints() {
     prog_.RemoveConstraint(constraint);
   }
   user_constraints_.clear();
+  // The state constraints' slack variables stay in the program (it cannot
+  // remove variables) for reuse; unused ones settle at 0 under their cost.
+  std::fill(state_slack_used_.begin(), state_slack_used_.end(), 0);
+  state_slack_rows_.clear();
 }
 
 RolloutModeFixedQP::Status RolloutModeFixedQP::Solve(const VectorXd& x0,
@@ -259,7 +312,7 @@ bool RolloutModeFixedQP::SimulateStep(const LCS& lcs, const VectorXd& x,
                                       VectorXd* x_next, VectorXd* lambda) {
   // Same as LCS::SimulateAndReturnForce, but reporting LCP failures instead
   // of silently returning x.
-  drake::solvers::MobyLCPSolver<double> lcp_solver;
+  drake::solvers::MobyLcpSolver lcp_solver;
   const VectorXd q = lcs.E()[0] * x + lcs.H()[0] * u + lcs.c()[0];
   bool success;
   if (config.regularized) {
@@ -304,8 +357,8 @@ bool RolloutModeFixedQP::Rollout(const VectorXd& x0, const C3Data& data) {
     VectorXd x_next, lambda;
     if (!SimulateStep(lcs, x_curr, u, lcp_config_, &x_next, &lambda)) {
       drake::log()->warn(
-          "C3: LCP solve failed at rollout step {}, falling back to the base "
-          "C3 solution.",
+          "C3: LCP solve failed at rollout step {}; the mode-fixed QP is "
+          "skipped and C3 uses its failed-solve fallback.",
           i);
       return false;
     }
@@ -377,18 +430,18 @@ bool RolloutModeFixedQP::SolveQP(const VectorXd& x0, const C3Data& data) {
   }
 
   // Fix the mode from the rollout forces
-  //   active   (λ̂ > tol): λ + ε ≥ 0,  −ε ≤ η ≤ ε
-  //   inactive (λ̂ ≤ tol): −ε ≤ λ ≤ ε,  η + ε ≥ 0
+  //   active   (λ̂ > tol): λ + ε_λ ≥ 0,     −ε_η ≤ η ≤ ε_η
+  //   inactive (λ̂ ≤ tol): −ε_λ ≤ λ ≤ ε_λ,  η + ε_η ≥ 0
   for (int i = 0; i < N_; ++i) {
     VectorXd lb = VectorXd::Constant(4 * m, -kInf);
     VectorXd ub = VectorXd::Constant(4 * m, kInf);
     for (int j = 0; j < m; ++j) {
-      lb(j) = 0;          // λ + ε ≥ 0
-      lb(2 * m + j) = 0;  // η + ε ≥ 0
+      lb(j) = 0;          // λ + ε_λ ≥ 0
+      lb(2 * m + j) = 0;  // η + ε_η ≥ 0
       if (rollout_lambda_[i](j) > active_lambda_tolerance_) {
-        ub(3 * m + j) = 0;  // η − ε ≤ 0
+        ub(3 * m + j) = 0;  // η − ε_η ≤ 0
       } else {
-        ub(m + j) = 0;  // λ − ε ≤ 0
+        ub(m + j) = 0;  // λ − ε_λ ≤ 0
       }
     }
     mode_constraints_[i]->UpdateCoefficients(mode_constraint_A_, lb, ub);
@@ -436,14 +489,15 @@ bool RolloutModeFixedQP::SolveQP(const VectorXd& x0, const C3Data& data) {
                                        rollout_lcs_.F()[i] * rollout_lambda_[i] +
                                        rollout_lcs_.H()[i] * rollout_u_[i] +
                                        rollout_lcs_.c()[i]);
-    prog_.SetInitialGuess(slack_[i], VectorXd::Zero(m));
+    prog_.SetInitialGuess(lambda_slack_[i], VectorXd::Zero(m));
+    prog_.SetInitialGuess(eta_slack_[i], VectorXd::Zero(m));
   }
 
   const MathematicalProgramResult result = osqp_.Solve(prog_);
   if (!result.is_success()) {
     drake::log()->warn(
-        "C3: mode-fixed rollout QP failed with status {}, falling back to the "
-        "rollout trajectory.",
+        "C3: mode-fixed rollout QP failed with status {}; C3 uses its "
+        "failed-solve fallback.",
         result.get_solution_result());
     UseRolloutAsSolution();
     return false;
@@ -455,7 +509,17 @@ bool RolloutModeFixedQP::SolveQP(const VectorXd& x0, const C3Data& data) {
     u_sol_[i] = result.GetSolution(u_[i]);
     lambda_sol_[i] = result.GetSolution(lambda_[i]);
     eta_sol_[i] = result.GetSolution(eta_[i]);
-    slack_sol_[i] = result.GetSolution(slack_[i]);
+    lambda_slack_sol_[i] = result.GetSolution(lambda_slack_[i]);
+    eta_slack_sol_[i] = result.GetSolution(eta_slack_[i]);
+  }
+  state_violation_ = 0;
+  for (const auto& [lo, hi] : state_slack_rows_) {
+    state_violation_ = std::max({state_violation_, result.GetSolution(lo).maxCoeff(),
+                                 result.GetSolution(hi).maxCoeff()});
+  }
+  if (state_violation_ > 1e-3) {
+    drake::log()->debug("C3: mode-fixed rollout QP bends a state constraint by {:.4g}",
+                        state_violation_);
   }
   return true;
 }
@@ -469,7 +533,8 @@ void RolloutModeFixedQP::UseRolloutAsSolution() {
     eta_sol_[i] = rollout_lcs_.E()[i] * rollout_x_[i] +
                   rollout_lcs_.F()[i] * rollout_lambda_[i] +
                   rollout_lcs_.H()[i] * rollout_u_[i] + rollout_lcs_.c()[i];
-    slack_sol_[i] = VectorXd::Zero(n_lambda_);
+    lambda_slack_sol_[i] = VectorXd::Zero(n_lambda_);
+    eta_slack_sol_[i] = VectorXd::Zero(n_lambda_);
   }
 }
 

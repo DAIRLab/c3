@@ -46,6 +46,35 @@ class C3Plus final : public C3 {
          multibody::LCSFactory* lcs_factory = nullptr);
   ~C3Plus() override = default;
 
+  // Apply a coupled constraint to [x_k, lambda_k, u_k, eta_k, x_{k+1}]
+  // at every stage, including the terminal next state. This exposes the
+  // existing QP variables without changing the C3 projection algorithm.
+  void AddStageLinearConstraint(const Eigen::MatrixXd& A,
+                                const Eigen::VectorXd& lower,
+                                const Eigen::VectorXd& upper) {
+    DRAKE_DEMAND(A.cols() == n_z_ + n_x_);
+    DRAKE_DEMAND(A.rows() == lower.size() && A.rows() == upper.size());
+    for (int k = 0; k < N_; ++k) {
+      auto variables = z_.at(k);
+      variables.push_back(x_.at(k + 1));
+      user_constraints_.push_back(
+          prog_.AddLinearConstraint(A, lower, upper, variables));
+    }
+  }
+
+  // A position-actuated command is a rest angle. Penalize changes along
+  // the command sequence, anchoring its first entry to the previous commanded rest angle.
+  void AddInputDifferenceCost(const Eigen::MatrixXd& R,
+                              const Eigen::VectorXd& initial_input) {
+    DRAKE_DEMAND(R.rows() == n_u_ && R.cols() == n_u_);
+    prog_.AddQuadraticErrorCost(R, initial_input, u_.at(0));
+    Eigen::MatrixXd weight(2 * n_u_, 2 * n_u_);
+    weight << R, -R, -R, R;
+    for (int k = 1; k < N_; ++k)
+      prog_.AddQuadraticCost(2 * weight, Eigen::VectorXd::Zero(2 * n_u_),
+                            {u_.at(k), u_.at(k - 1)});
+  }
+
   Eigen::VectorXd SolveSingleProjection(
       const Eigen::MatrixXd& U, const Eigen::VectorXd& delta_c,
       const Eigen::MatrixXd& E, const Eigen::MatrixXd& F,

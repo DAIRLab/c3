@@ -28,10 +28,15 @@ class LCSFactory;
  *     - The dynamics are the time-varying LCS from the rollout linearizations.
  *     - The contact mode is fixed by the rollout forces: if λ̂ᵢⱼ > tol then
  *       ηᵢⱼ = 0 and λᵢⱼ ≥ 0, else λᵢⱼ = 0 and ηᵢⱼ ≥ 0, where
- *       η = Ex + Fλ + Hu + c. These are softened by a slack ε ≥ 0:
- *         active   (λ̂ > tol): −ε ≤ η ≤ ε,  λ + ε ≥ 0
- *         inactive (λ̂ ≤ tol): −ε ≤ λ ≤ ε,  η + ε ≥ 0
- *       with cost εᵀ diag(rollout_slack_costs) ε.
+ *       η = Ex + Fλ + Hu + c. These are softened by separate slacks
+ *       ε_λ ≥ 0 on the force side and ε_η ≥ 0 on the η side:
+ *         active   (λ̂ > tol): λ + ε_λ ≥ 0,      −ε_η ≤ η ≤ ε_η
+ *         inactive (λ̂ ≤ tol): −ε_λ ≤ λ ≤ ε_λ,   η + ε_η ≥ 0
+ *       with cost ε_λᵀ diag(rollout_lambda_slack_costs) ε_λ
+ *               + ε_ηᵀ diag(rollout_eta_slack_costs) ε_η.
+ *       (Separate slacks, so that an η slack needed for the linearization
+ *       mismatch does not also let λ range over ±ε; the force slack can be
+ *       priced much higher.) The QP stays feasible: ε_η can absorb any η.
  *     - The cost is the C3 target and input cost plus the ADMM augmented
  *       Lagrangian terms from the last C3 iteration, ||z - (δ - w)||²_G. The
  *       C3+ final-solve augmented cost (final_augmented_cost_contact_*) is NOT
@@ -45,16 +50,18 @@ class LCSFactory;
  *
  * Fallbacks (see GetStatus()):
  *  - If the LCP solver fails at any rollout step, the QP is not solved and C3
- *    keeps its own (base) solution.
- *  - If the QP fails, the solution falls back to the rollout trajectory.
+ *    falls back as for a failed QP (C3::SetFallbackSolution with the previous
+ *    solve's inputs; C3::last_solve_failed()).
+ *  - If the QP fails, this class's solution is the rollout trajectory, and C3
+ *    falls back as for a failed QP too.
  */
 class RolloutModeFixedQP {
  public:
   enum class Status {
     kNotRun,     // Solve has not been called
     kSuccess,    // Solution is the mode-fixed QP solution
-    kLcpFailed,  // LCP failed in the rollout, C3 keeps its base solution
-    kQpFailed,   // QP failed, solution is the rollout trajectory
+    kLcpFailed,  // LCP failed in the rollout, C3 falls back (failed solve)
+    kQpFailed,   // QP failed (solution: rollout), C3 falls back (failed solve)
   };
 
   /*! Data from the C3 solve needed by the rollout and mode-fixed QP. */
@@ -80,7 +87,8 @@ class RolloutModeFixedQP {
    * @param augmented_cost_on_contacts_only If true (C3+), only the λ and η
    *            blocks of G are used in the augmented cost, matching
    *            C3Plus::AddAugmentedCost.
-   * @param options C3 options (rollout_slack_costs must be set)
+   * @param options C3 options (rollout_lambda_slack_costs and
+   *            rollout_eta_slack_costs must be set)
    * @param lcs_factory Used to linearize the system about the rollout. Must
    *            outlive this object.
    */
@@ -95,6 +103,8 @@ class RolloutModeFixedQP {
 
   // Mirrors of C3's user constraints (same time indexing as
   // C3::AddLinearConstraint). Force constraints apply to the unscaled λ.
+  // State constraints are elastic here (a heavily penalized violation; see
+  // AddStateConstraint); input and force constraints are hard.
   void AddStateConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
                           const Eigen::VectorXd& ub);
   void AddInputConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
@@ -147,9 +157,17 @@ class RolloutModeFixedQP {
   const std::vector<Eigen::VectorXd>& GetEtaSolution() const {
     return eta_sol_;
   }
-  const std::vector<Eigen::VectorXd>& GetSlackSolution() const {
-    return slack_sol_;
+  /*! Slack on the force side of the mode constraints (ε_λ). */
+  const std::vector<Eigen::VectorXd>& GetLambdaSlackSolution() const {
+    return lambda_slack_sol_;
   }
+  /*! Slack on the η side of the mode constraints (ε_η). */
+  const std::vector<Eigen::VectorXd>& GetEtaSlackSolution() const {
+    return eta_slack_sol_;
+  }
+
+  /*! The largest state-constraint violation in the last QP solution. */
+  double GetStateConstraintViolation() const { return state_violation_; }
 
   /*! Status of the last call to Solve. */
   Status GetStatus() const { return status_; }
@@ -173,7 +191,8 @@ class RolloutModeFixedQP {
   const int n_z_;
   const bool augmented_cost_on_contacts_only_;
   const double active_lambda_tolerance_;
-  Eigen::VectorXd slack_costs_;
+  Eigen::VectorXd lambda_slack_costs_;
+  Eigen::VectorXd eta_slack_costs_;
   const LCSSimulateConfig lcp_config_;
 
   multibody::LCSFactory& lcs_factory_;
@@ -195,7 +214,8 @@ class RolloutModeFixedQP {
   std::vector<drake::solvers::VectorXDecisionVariable> u_;
   std::vector<drake::solvers::VectorXDecisionVariable> lambda_;
   std::vector<drake::solvers::VectorXDecisionVariable> eta_;
-  std::vector<drake::solvers::VectorXDecisionVariable> slack_;
+  std::vector<drake::solvers::VectorXDecisionVariable> lambda_slack_;
+  std::vector<drake::solvers::VectorXDecisionVariable> eta_slack_;
 
   std::shared_ptr<drake::solvers::LinearEqualityConstraint>
       initial_state_constraint_;
@@ -204,12 +224,24 @@ class RolloutModeFixedQP {
   // η = E x + F λ + H u + c
   std::vector<std::shared_ptr<drake::solvers::LinearEqualityConstraint>>
       eta_constraints_;
-  // Mode constraints on [λ, η, ε], only the bounds change between solves
+  // Mode constraints on [λ, η, ε_λ, ε_η], only the bounds change between
+  // solves
   Eigen::MatrixXd mode_constraint_A_;
   std::vector<std::shared_ptr<drake::solvers::LinearConstraint>>
       mode_constraints_;
   std::vector<drake::solvers::Binding<drake::solvers::LinearConstraint>>
       user_constraints_;
+  // Elastic state constraints: per knot 1..N, a reusable pool of violation
+  // variables (s_lo, s_hi >= 0, penalized) and how many are in use.
+  static constexpr double kStateViolationLinearCost = 1e7;
+  static constexpr double kStateViolationQuadraticCost = 1e9;
+  std::vector<std::vector<drake::symbolic::Variable>> state_slack_lo_;
+  std::vector<std::vector<drake::symbolic::Variable>> state_slack_hi_;
+  std::vector<int> state_slack_used_;
+  std::vector<std::pair<drake::solvers::VectorXDecisionVariable,
+                        drake::solvers::VectorXDecisionVariable>>
+      state_slack_rows_;
+  double state_violation_ = 0;
 
   std::vector<std::shared_ptr<drake::solvers::QuadraticCost>> target_costs_;
   std::vector<std::shared_ptr<drake::solvers::QuadraticCost>> input_costs_;
@@ -221,7 +253,8 @@ class RolloutModeFixedQP {
   std::vector<Eigen::VectorXd> u_sol_;
   std::vector<Eigen::VectorXd> lambda_sol_;
   std::vector<Eigen::VectorXd> eta_sol_;
-  std::vector<Eigen::VectorXd> slack_sol_;
+  std::vector<Eigen::VectorXd> lambda_slack_sol_;
+  std::vector<Eigen::VectorXd> eta_slack_sol_;
   Status status_ = Status::kNotRun;
 };
 

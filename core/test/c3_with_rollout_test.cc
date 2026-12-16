@@ -71,7 +71,8 @@ class C3WithRolloutTest : public testing::Test, public C3CartpoleProblem {
         contact_pairs, factory_options);
 
     options.do_final_rollout = true;
-    options.rollout_slack_costs = std::vector<double>(m, 100.0);
+    options.rollout_lambda_slack_costs = std::vector<double>(m, 1000.0);
+    options.rollout_eta_slack_costs = std::vector<double>(m, 100.0);
   }
 
   LCS Linearize(const VectorXd& x, const VectorXd& u) {
@@ -108,7 +109,8 @@ TYPED_TEST_SUITE(C3WithRolloutTest, projection_types);
 
 TYPED_TEST(C3WithRolloutTest, DisabledByDefaultWithoutFactory) {
   this->options.do_final_rollout = std::nullopt;
-  this->options.rollout_slack_costs = std::nullopt;
+  this->options.rollout_lambda_slack_costs = std::nullopt;
+  this->options.rollout_eta_slack_costs = std::nullopt;
   auto solver = this->MakeSolver(false);
   EXPECT_FALSE(solver->IsFinalRolloutEnabled());
   EXPECT_EQ(solver->GetRolloutQP(), nullptr);
@@ -123,12 +125,19 @@ TYPED_TEST(C3WithRolloutTest, MissingFactoryThrows) {
 }
 
 TYPED_TEST(C3WithRolloutTest, InvalidSlackCostsThrow) {
-  this->options.rollout_slack_costs = std::nullopt;
-  EXPECT_THROW(this->MakeSolver(), std::runtime_error);
-  this->options.rollout_slack_costs = std::vector<double>(this->m + 1, 1.0);
-  EXPECT_THROW(this->MakeSolver(), std::runtime_error);
-  this->options.rollout_slack_costs = std::vector<double>(this->m, -1.0);
-  EXPECT_THROW(this->MakeSolver(), std::runtime_error);
+  using Costs = std::optional<std::vector<double>>;
+  for (Costs C3Options::*costs : {&C3Options::rollout_lambda_slack_costs,
+                                  &C3Options::rollout_eta_slack_costs}) {
+    const Costs valid = this->options.*costs;
+    this->options.*costs = std::nullopt;
+    EXPECT_THROW(this->MakeSolver(), std::runtime_error);
+    this->options.*costs = std::vector<double>(this->m + 1, 1.0);
+    EXPECT_THROW(this->MakeSolver(), std::runtime_error);
+    this->options.*costs = std::vector<double>(this->m, -1.0);
+    EXPECT_THROW(this->MakeSolver(), std::runtime_error);
+    this->options.*costs = valid;
+    EXPECT_NO_THROW(this->MakeSolver());
+  }
 }
 
 TYPED_TEST(C3WithRolloutTest, InvalidQuaternionIndicesThrow) {
@@ -187,7 +196,8 @@ TYPED_TEST(C3WithRolloutTest, ModeFixedQPRespectsDynamicsAndModes) {
   const auto u = solver->GetInputSolution();
   const auto lambda = solver->GetForceSolution();
   const auto& eta = rollout->GetEtaSolution();
-  const auto& slack = rollout->GetSlackSolution();
+  const auto& lambda_slack = rollout->GetLambdaSlackSolution();
+  const auto& eta_slack = rollout->GetEtaSlackSolution();
   const auto& lambda_roll = rollout->GetRolloutForceTrajectory();
   const double tol = 1e-3;
 
@@ -209,13 +219,45 @@ TYPED_TEST(C3WithRolloutTest, ModeFixedQPRespectsDynamicsAndModes) {
     EXPECT_LT((eta[i] - eta_pred).norm(), tol) << "eta, i = " << i;
 
     for (int j = 0; j < m; ++j) {
-      EXPECT_GE(slack[i](j), -tol);
+      EXPECT_GE(lambda_slack[i](j), -tol);
+      EXPECT_GE(eta_slack[i](j), -tol);
       if (lambda_roll[i](j) > 1e-5) {
-        EXPECT_LE(std::abs(eta[i](j)), slack[i](j) + tol);
-        EXPECT_GE(lambda[i](j), -slack[i](j) - tol);
+        EXPECT_LE(std::abs(eta[i](j)), eta_slack[i](j) + tol);
+        EXPECT_GE(lambda[i](j), -lambda_slack[i](j) - tol);
       } else {
-        EXPECT_LE(std::abs(lambda[i](j)), slack[i](j) + tol);
-        EXPECT_GE(eta[i](j), -slack[i](j) - tol);
+        EXPECT_LE(std::abs(lambda[i](j)), lambda_slack[i](j) + tol);
+        EXPECT_GE(eta[i](j), -eta_slack[i](j) - tol);
+      }
+    }
+  }
+}
+
+// The force and η slacks are independent: a prohibitive force slack cost
+// keeps the force side of the mode hard (λ ≥ 0 if active, λ = 0 if not),
+// whatever the η slack does.
+TYPED_TEST(C3WithRolloutTest, ExpensiveForceSlackKeepsForceModeHard) {
+  this->options.rollout_lambda_slack_costs =
+      std::vector<double>(this->m, 1e8);
+  this->options.rollout_eta_slack_costs = std::vector<double>(this->m, 1.0);
+  auto solver = this->MakeSolver();
+  solver->Solve(this->x0);
+  const auto* rollout = solver->GetRolloutQP();
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+
+  const auto& lambda = rollout->GetForceSolution();
+  const auto& lambda_roll = rollout->GetRolloutForceTrajectory();
+  const double tol = 1e-3;  // OSQP's constraint tolerance
+  for (int i = 0; i < this->N; ++i) {
+    EXPECT_LT(rollout->GetLambdaSlackSolution()[i].cwiseAbs().maxCoeff(),
+              1e-4);
+    for (int j = 0; j < this->m; ++j) {
+      if (lambda_roll[i](j) > 1e-5) {
+        EXPECT_GE(lambda[i](j), -tol);
+      } else {
+        EXPECT_LT(std::abs(lambda[i](j)), tol)
+            << i << "," << j << " slack "
+            << rollout->GetLambdaSlackSolution()[i](j) << " lambda "
+            << lambda[i].transpose();
       }
     }
   }
@@ -281,6 +323,56 @@ GTEST_TEST(RolloutSimulateStepTest, MatchesLcsSimulate) {
   EXPECT_TRUE(x_next.isApprox(x_expected));
   EXPECT_TRUE(lambda.isApprox(lambda_expected));
   EXPECT_GT(lambda.norm(), 0);  // the pole starts in contact with a wall
+}
+
+}  // namespace
+
+namespace {
+
+// SetRecordIterates: one record per QP (each ADMM iteration, then the final
+// QP), and the pre-rollout solution is what Solve would have returned
+// without the rollout.
+TYPED_TEST(C3WithRolloutTest, RecordsQPIteratesAndPreRolloutSolution) {
+  this->options.end_on_qp_step = true;
+  this->options.do_final_rollout = std::nullopt;
+  auto plain = this->MakeSolver(false);
+  plain->Solve(this->x0);
+
+  this->options.do_final_rollout = true;
+  auto solver = this->MakeSolver();
+  EXPECT_TRUE(solver->GetQPIterates().empty());  // off by default
+  solver->SetRecordIterates(true);
+  solver->Solve(this->x0);
+
+  const auto& iterates = solver->GetQPIterates();
+  ASSERT_EQ(static_cast<int>(iterates.size()), this->options.admm_iter + 1);
+  for (int i = 0; i <= this->options.admm_iter; ++i) {
+    EXPECT_EQ(iterates[i].admm_iteration, i);
+    EXPECT_EQ(iterates[i].is_final_solve, i == this->options.admm_iter);
+    ASSERT_EQ(static_cast<int>(iterates[i].x.size()), this->N + 1);
+    ASSERT_EQ(static_cast<int>(iterates[i].lambda.size()), this->N);
+    ASSERT_EQ(static_cast<int>(iterates[i].u.size()), this->N);
+    // x0 is an equality constraint, met to OSQP's tolerance
+    EXPECT_TRUE(iterates[i].x[0].isApprox(this->x0, 1e-4))
+        << i << ": " << iterates[i].x[0].transpose() << " vs "
+        << this->x0.transpose() << " failed=" << iterates[i].qp_failed;
+  }
+
+  // Without the rollout, the solve is identical (same problem, same solver),
+  // so the pre-rollout record matches the plain solver's solution.
+  const auto& pre = solver->GetPreRolloutSolution();
+  const auto z = plain->GetFullSolution();
+  for (int i = 0; i < this->N; ++i) {
+    EXPECT_TRUE(pre.x[i].isApprox(z[i].head(this->n), 1e-6)) << i;
+    EXPECT_TRUE(pre.lambda[i].isApprox(z[i].segment(this->n, this->m), 1e-6) ||
+                (pre.lambda[i] - z[i].segment(this->n, this->m)).norm() < 1e-8)
+        << i;
+  }
+  // The final QP record is the pre-rollout solution (end_on_qp_step).
+  EXPECT_TRUE(iterates.back().x[1].isApprox(pre.x[1], 1e-9));
+  // The returned solution is the mode-fixed QP's.
+  const auto& qp = solver->GetRolloutQP()->GetStateSolution();
+  EXPECT_TRUE(solver->GetFullSolution()[1].head(this->n).isApprox(qp[1], 1e-9));
 }
 
 }  // namespace

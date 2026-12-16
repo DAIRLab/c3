@@ -30,6 +30,11 @@ filegroup(
 )
 
 cc_library(
+    name = "logging",
+    hdrs = ["common/logging_utils.hpp"],
+)
+
+cc_library(
     name = "c3",
     srcs = [
         "c3.cc",
@@ -61,6 +66,7 @@ cc_library(
         ":options",
         "//multibody:lcs_factory",
         "//systems:quaternion_error_hessian",
+        ":logging",
         "@drake//:drake_shared_library",
     ] + select({
          "//tools:with_gurobi": ["@gurobi//:gurobi_cxx"],
@@ -74,6 +80,16 @@ cc_library(
     srcs = ["lcs.cc"],
     hdrs = ["lcs.h"],
     deps = [
+        "@drake//:drake_shared_library",
+    ],
+)
+
+cc_library(
+    name = "traj_eval",
+    srcs = ["traj_eval.cc"],
+    hdrs = ["traj_eval.h"],
+    deps = [
+        ":c3",
         "@drake//:drake_shared_library",
     ],
 )
@@ -102,7 +118,8 @@ cc_test(
     deps = [
         ":c3",
         ":c3_cartpole_problem",
-        "@gtest//:main",
+        ":traj_eval",
+        "@googletest//:gtest_main",
     ],
     env_inherit = [
         "GUROBI_HOME",
@@ -129,7 +146,7 @@ cc_test(
         ":c3",
         ":c3_cartpole_problem",
         "//multibody:lcs_factory",
-        "@gtest//:main",
+        "@googletest//:gtest_main",
     ],
     size = "small",
 )

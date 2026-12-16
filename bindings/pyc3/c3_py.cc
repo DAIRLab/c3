@@ -6,6 +6,7 @@
 #include "core/c3.h"
 #include "core/c3_miqp.h"
 #include "core/c3_options.h"
+#include "core/c3_plus.h"
 #include "core/c3_qp.h"
 #include "core/lcs.h"
 #include "multibody/lcs_factory.h"
@@ -93,13 +94,24 @@ PYBIND11_MODULE(c3, m) {
              return self.Solve(x0);
            })
       .def("UpdateLCS", &C3::UpdateLCS, py::arg("lcs"))
-      .def("GetDynamicConstraints", &C3::GetDynamicConstraints,
-           py::return_value_policy::copy)
+      .def(
+          "GetDynamicConstraints",
+          [](C3& self) {
+            py::module_::import("pydrake.solvers");
+            return self.GetDynamicConstraints();
+          },
+          py::return_value_policy::reference_internal)
       .def("UpdateTarget", &C3::UpdateTarget, py::arg("x_des"))
       .def("UpdateCostMatrices", &C3::UpdateCostMatrices, py::arg("costs"))
       .def("GetCostMatrices", &C3::GetCostMatrices,
            py::return_value_policy::copy)
-      .def("GetTargetCost", &C3::GetTargetCost, py::return_value_policy::copy)
+      .def(
+          "GetTargetCost",
+          [](C3& self) {
+            py::module_::import("pydrake.solvers");
+            return self.GetTargetCost();
+          },
+          py::return_value_policy::reference_internal)
       .def("AddLinearConstraint",
            static_cast<void (C3::*)(
                const Eigen::MatrixXd&, const Eigen::VectorXd&,
@@ -114,8 +126,13 @@ PYBIND11_MODULE(c3, m) {
            py::arg("A"), py::arg("lower_bound"), py::arg("upper_bound"),
            py::arg("constraint_type"))
       .def("RemoveConstraints", &C3::RemoveConstraints)
-      .def("GetLinearConstraints", &C3::GetLinearConstraints,
-           py::return_value_policy::copy)
+      .def(
+          "GetLinearConstraints",
+          [](C3& self) {
+            py::module_::import("pydrake.solvers");
+            return self.GetLinearConstraints();
+          },
+          py::return_value_policy::reference_internal)
       .def("SetSolverOptions", &C3::SetSolverOptions, py::arg("options"))
       .def("GetFullSolution", &C3::GetFullSolution)
       .def("GetStateSolution", &C3::GetStateSolution)
@@ -152,6 +169,21 @@ PYBIND11_MODULE(c3, m) {
            py::arg("options"), py::arg("lcs_factory"),
            py::keep_alive<1, 6>());
 
+  py::class_<C3Plus, C3>(m, "C3Plus")
+      .def(py::init<const LCS&, const C3::CostMatrices&,
+                    const std::vector<Eigen::VectorXd>&, const C3Options&>(),
+           py::arg("LCS"), py::arg("costs"), py::arg("x_desired"),
+           py::arg("options"));
+
+  py::class_<LCSSimulateConfig>(m, "LCSSimulateConfig")
+      .def(py::init<>())
+      .def_readwrite("regularized", &LCSSimulateConfig::regularized)
+      .def_readwrite("piv_tol", &LCSSimulateConfig::piv_tol)
+      .def_readwrite("zero_tol", &LCSSimulateConfig::zero_tol)
+      .def_readwrite("min_exp", &LCSSimulateConfig::min_exp)
+      .def_readwrite("step_exp", &LCSSimulateConfig::step_exp)
+      .def_readwrite("max_exp", &LCSSimulateConfig::max_exp);
+
   py::class_<LCS>(m, "LCS")
       .def(py::init<const std::vector<Eigen::MatrixXd>&,
                     const std::vector<Eigen::MatrixXd>&,
@@ -174,7 +206,8 @@ PYBIND11_MODULE(c3, m) {
            py::arg("dt"))
       .def(py::init<const LCS&>(), py::arg("other"))
       .def("Simulate", &LCS::Simulate, py::arg("x_init"), py::arg("u"),
-           py::arg("regularized") = false, "Simulate the system for one step")
+           py::arg("simulate_config") = LCSSimulateConfig(),
+           "Simulate the system for one step")
       .def("A", &LCS::A, py::return_value_policy::copy)
       .def("B", &LCS::B, py::return_value_policy::copy)
       .def("D", &LCS::D, py::return_value_policy::copy)
@@ -217,17 +250,13 @@ PYBIND11_MODULE(c3, m) {
       .def_property(
           "U", [](C3Options const& self) { return self.U; },
           [](C3Options& self, const Eigen::MatrixXd& val) { self.U = val; })
-      .def_property(
-          "g_vector", [](C3Options const& self) { return self.g_vector; },
-          [](C3Options& self, const std::vector<double>& val) {
-            self.g_vector = val;
-          })
-      .def_property(
-          "u_vector", [](C3Options const& self) { return self.u_vector; },
-          [](C3Options& self, const std::vector<double>& val) {
-            self.u_vector = val;
-          })
       .def_readwrite("warm_start", &C3Options::warm_start)
+      .def_property(
+          "penalize_input_change",
+          [](C3Options const& self) { return self.penalize_input_change; },
+          [](C3Options& self, const std::optional<bool>& val) {
+            self.penalize_input_change = val;
+          })
       .def_readwrite("scale_lcs", &C3Options::scale_lcs)
       .def_readwrite("end_on_qp_step", &C3Options::end_on_qp_step)
       .def_readwrite("num_threads", &C3Options::num_threads)
@@ -237,7 +266,10 @@ PYBIND11_MODULE(c3, m) {
       .def_readwrite("gamma", &C3Options::gamma)
       .def_readwrite("rho_scale", &C3Options::rho_scale)
       .def_readwrite("do_final_rollout", &C3Options::do_final_rollout)
-      .def_readwrite("rollout_slack_costs", &C3Options::rollout_slack_costs)
+      .def_readwrite("rollout_lambda_slack_costs",
+                     &C3Options::rollout_lambda_slack_costs)
+      .def_readwrite("rollout_eta_slack_costs",
+                     &C3Options::rollout_eta_slack_costs)
       .def_readwrite("rollout_active_lambda_tolerance",
                      &C3Options::rollout_active_lambda_tolerance)
       .def_readwrite("rollout_quaternion_indices",
