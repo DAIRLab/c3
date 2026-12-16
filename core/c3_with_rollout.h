@@ -101,15 +101,26 @@ class RolloutModeFixedQP {
     prog_.SetSolverOptions(options);
   }
 
-  // Mirrors of C3's user constraints (same time indexing as
-  // C3::AddLinearConstraint). Force constraints apply to the unscaled λ.
+  // Mirrors of C3's user constraints, called by C3 whenever one is added, with
+  // the same arguments and time indexing (C3::AddLinearConstraint,
+  // C3Plus::AddStageLinearConstraint). Each mirror enforces the same
+  // constraint as in C3: where C3's variables are in its internal (scaled)
+  // units, i.e. λ and η, the columns of A are rescaled at every Solve with the
+  // current C3Data::lambda_scaling (which changes with C3::UpdateLCS).
   // State constraints are elastic here (a heavily penalized violation; see
-  // AddStateConstraint); input and force constraints are hard.
+  // AddStateConstraint); all others are hard.
   void AddStateConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
                           const Eigen::VectorXd& ub);
   void AddInputConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
                           const Eigen::VectorXd& ub);
+  /*! A constraint on C3's (scaled) λ_k, k = 0..N-1. */
   void AddForceConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
+                          const Eigen::VectorXd& ub);
+  /*!
+   * A constraint on [x_k, λ_k, u_k, η_k, x_{k+1}] (λ, η scaled as in C3),
+   * k = 0..N-1. Only for C3+ (n_z = n_x + 2 n_lambda + n_u).
+   */
+  void AddStageConstraint(const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
                           const Eigen::VectorXd& ub);
   void RemoveConstraints();
 
@@ -231,6 +242,22 @@ class RolloutModeFixedQP {
       mode_constraints_;
   std::vector<drake::solvers::Binding<drake::solvers::LinearConstraint>>
       user_constraints_;
+  // User constraints with columns on C3's scaled variables (λ, η): A as given
+  // to C3, and per column whether it multiplies a scaled variable. Their
+  // coefficients are set in SolveQP for the current lambda scaling.
+  struct ScaledConstraint {
+    drake::solvers::Binding<drake::solvers::LinearConstraint> binding;
+    Eigen::MatrixXd A;
+    Eigen::VectorXd lb;
+    Eigen::VectorXd ub;
+    Eigen::Array<bool, Eigen::Dynamic, 1> scaled_column;
+  };
+  std::vector<ScaledConstraint> scaled_constraints_;
+  void AddScaledConstraint(
+      const Eigen::MatrixXd& A, const Eigen::VectorXd& lb,
+      const Eigen::VectorXd& ub,
+      const Eigen::Array<bool, Eigen::Dynamic, 1>& scaled_column,
+      const drake::solvers::VectorXDecisionVariable& vars);
   // Elastic state constraints: per knot 1..N, a reusable pool of violation
   // variables (s_lo, s_hi >= 0, penalized) and how many are in use.
   static constexpr double kStateViolationLinearCost = 1e7;

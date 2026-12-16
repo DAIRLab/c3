@@ -289,6 +289,126 @@ TYPED_TEST(C3WithRolloutTest, ClosedLoopWithConstraints) {
   EXPECT_NO_THROW(solver->Solve(x));
 }
 
+// Constraints added to C3 are enforced by the mode-fixed QP too, in C3's
+// units: force constraints act on C3's scaled λ, so with scale_lcs the
+// physical λ satisfies A λ / s in [lb, ub].
+TYPED_TEST(C3WithRolloutTest, UserConstraintsMirroredWithScaling) {
+  this->options.scale_lcs = true;
+  auto solver = this->MakeSolver();
+  solver->Solve(this->x0);
+  const auto* rollout = solver->GetRolloutQP();
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  const double s = solver->GetLambdaScaling();
+  ASSERT_NE(s, 1.0);
+
+  // Bounds at half of the unconstrained solution's peaks, so they bind
+  double u_peak = 0, lambda_peak = 0;
+  int j_peak = 0;
+  for (int i = 0; i < this->N; ++i) {
+    u_peak = std::max(u_peak, rollout->GetInputSolution()[i].cwiseAbs().maxCoeff());
+    for (int j = 0; j < this->m; ++j) {
+      if (rollout->GetForceSolution()[i](j) > lambda_peak) {
+        lambda_peak = rollout->GetForceSolution()[i](j);
+        j_peak = j;
+      }
+    }
+  }
+  ASSERT_GT(u_peak, 1e-2);
+  const double u_bound = 0.5 * u_peak;
+  solver->AddLinearConstraint(Eigen::RowVectorXd::Ones(1), -u_bound, u_bound,
+                              c3::INPUT);
+  const bool bound_force = lambda_peak > 1e-2;
+  const double lambda_bound = 0.5 * lambda_peak / s;  // C3's scaled units
+  if (bound_force) {
+    Eigen::RowVectorXd A = Eigen::RowVectorXd::Zero(this->m);
+    A(j_peak) = 1;
+    solver->AddLinearConstraint(A, -1e6, lambda_bound, c3::FORCE);
+  }
+
+  solver->Solve(this->x0);
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  const double tol = 1e-3;
+  double lambda_max = -1e9;
+  for (int i = 0; i < this->N; ++i) {
+    EXPECT_LE(rollout->GetInputSolution()[i].cwiseAbs().maxCoeff(),
+              u_bound + tol) << i;
+    if (bound_force) {
+      EXPECT_LE(rollout->GetForceSolution()[i](j_peak) / s,
+                lambda_bound + tol) << i;
+      lambda_max = std::max(lambda_max, rollout->GetForceSolution()[i](j_peak));
+    }
+  }
+  // The bound binds at C3's value (λ / s), not at the physical λ
+  if (bound_force) EXPECT_NEAR(lambda_max / s, lambda_bound, 5e-3);
+
+  // Removed from the mode-fixed QP as well
+  solver->RemoveConstraints();
+  solver->Solve(this->x0);
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  double u_peak_after = 0;
+  for (int i = 0; i < this->N; ++i) {
+    u_peak_after = std::max(
+        u_peak_after, rollout->GetInputSolution()[i].cwiseAbs().maxCoeff());
+  }
+  EXPECT_GT(u_peak_after, u_bound + tol);
+}
+
+// C3Plus::AddStageLinearConstraint, on [x_k, λ_k, u_k, η_k, x_{k+1}] with λ
+// and η in C3's scaled units, is enforced by the mode-fixed QP too.
+TYPED_TEST(C3WithRolloutTest, StageConstraintMirrored) {
+  if constexpr (!std::is_same_v<TypeParam, C3Plus>) {
+    GTEST_SKIP() << "AddStageLinearConstraint is C3Plus only";
+  } else {
+  auto& f = *this;
+  f.options.scale_lcs = true;
+  auto solver = f.MakeSolver();
+  solver->Solve(f.x0);
+  const auto* rollout = solver->GetRolloutQP();
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  const double s = solver->GetLambdaScaling();
+  const int n = f.n, m = f.m, k = f.k;
+
+  // Rows: u_k + x_{k+1}(0) <= b, and λ_k(j) + η_k(j) <= c (scaled)
+  double b = 1e9, c_peak = 0;
+  int j_peak = 0;
+  for (int i = 0; i < f.N; ++i) {
+    const VectorXd x_next = rollout->GetStateSolution()[i + 1];
+    b = std::min(b, rollout->GetInputSolution()[i](0) + x_next(0));
+    for (int j = 0; j < m; ++j) {
+      const double v = (rollout->GetForceSolution()[i](j) +
+                        rollout->GetEtaSolution()[i](j)) / s;
+      if (v > c_peak) { c_peak = v; j_peak = j; }
+    }
+  }
+  Eigen::MatrixXd A = Eigen::MatrixXd::Zero(2, 2 * n + 2 * m + k);
+  A(0, n + m) = 1;           // u_k
+  A(0, n + 2 * m + k) = 1;   // x_{k+1}(0)
+  A(1, n + j_peak) = 1;              // λ_k(j)
+  A(1, n + m + k + j_peak) = 1;      // η_k(j)
+  const Eigen::Vector2d ub(b - 0.05, 0.5 * c_peak);
+  const Eigen::Vector2d lb = Eigen::Vector2d::Constant(-1e6);
+  solver->AddStageLinearConstraint(A, lb, ub);
+
+  solver->Solve(f.x0);
+  ASSERT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  const double tol = 1e-3;
+  double row1_max = -1e9;
+  for (int i = 0; i < f.N; ++i) {
+    const VectorXd x_next = rollout->GetStateSolution()[i + 1];
+    EXPECT_LE(rollout->GetInputSolution()[i](0) + x_next(0), ub(0) + tol) << i;
+    const double row1 = (rollout->GetForceSolution()[i](j_peak) +
+                         rollout->GetEtaSolution()[i](j_peak)) / s;
+    EXPECT_LE(row1, ub(1) + tol) << i;
+    row1_max = std::max(row1_max, row1);
+  }
+  // The λ/η row binds in C3's scaled units
+  EXPECT_NEAR(row1_max, ub(1), 5e-3);
+  solver->RemoveConstraints();
+  solver->Solve(f.x0);
+  EXPECT_EQ(rollout->GetStatus(), RolloutModeFixedQP::Status::kSuccess);
+  }
+}
+
 // A single-contact LCS where the LCP 0 ≤ λ ⊥ −λ + q ≥ 0 with q < 0 has no
 // solution, so the rollout step must report a failure.
 GTEST_TEST(RolloutSimulateStepTest, InfeasibleLcpFails) {

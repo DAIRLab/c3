@@ -745,17 +745,6 @@ vector<VectorXd> C3::SolveProjection(const vector<MatrixXd>& U,
 void C3::AddLinearConstraint(const MatrixXd& A, const VectorXd& lower_bound,
                              const VectorXd& upper_bound,
                              ConstraintVariable constraint) {
-  if (rollout_qp_) {
-    if (constraint == STATE) {
-      rollout_qp_->AddStateConstraint(A, lower_bound, upper_bound);
-    } else if (constraint == INPUT) {
-      rollout_qp_->AddInputConstraint(A, lower_bound, upper_bound);
-    } else if (constraint == FORCE) {
-      rollout_qp_->AddForceConstraint(A, lower_bound, upper_bound);
-    }
-  }
-
-
   DRAKE_DEMAND(lower_bound.size() == A.rows());
   DRAKE_DEMAND(upper_bound.size() == A.rows());
   switch (constraint) {
@@ -783,6 +772,17 @@ void C3::AddLinearConstraint(const MatrixXd& A, const VectorXd& lower_bound,
       break;
     default:
       throw std::invalid_argument("Invalid constraint variable type.");
+  }
+
+  // The final rollout's mode-fixed QP enforces the same constraint
+  if (rollout_qp_) {
+    if (constraint == ConstraintVariable::STATE) {
+      rollout_qp_->AddStateConstraint(A, lower_bound, upper_bound);
+    } else if (constraint == ConstraintVariable::INPUT) {
+      rollout_qp_->AddInputConstraint(A, lower_bound, upper_bound);
+    } else {
+      rollout_qp_->AddForceConstraint(A, lower_bound, upper_bound);
+    }
   }
 }
 

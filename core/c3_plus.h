@@ -49,6 +49,8 @@ class C3Plus final : public C3 {
   // Apply a coupled constraint to [x_k, lambda_k, u_k, eta_k, x_{k+1}]
   // at every stage, including the terminal next state. This exposes the
   // existing QP variables without changing the C3 projection algorithm.
+  // lambda and eta are in C3's internal (scaled) units. Removed by
+  // RemoveConstraints, and mirrored in the final rollout's QP.
   void AddStageLinearConstraint(const Eigen::MatrixXd& A,
                                 const Eigen::VectorXd& lower,
                                 const Eigen::VectorXd& upper) {
@@ -60,6 +62,8 @@ class C3Plus final : public C3 {
       user_constraints_.push_back(
           prog_.AddLinearConstraint(A, lower, upper, variables));
     }
+    // The final rollout's mode-fixed QP enforces the same constraint
+    if (rollout_qp_) rollout_qp_->AddStageConstraint(A, lower, upper);
   }
 
   // A position-actuated command is a rest angle. Penalize changes along

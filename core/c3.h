@@ -190,7 +190,10 @@ class C3 {
   void AddLinearConstraint(const Eigen::RowVectorXd& A, double lower_bound,
                            double upper_bound, ConstraintVariable constraint);
 
-  /*! Remove all constraints previously added by AddLinearConstraint */
+  /*!
+   * Remove all constraints previously added by AddLinearConstraint (and
+   * C3Plus::AddStageLinearConstraint), here and in the final rollout's QP.
+   */
   void RemoveConstraints();
 
   /**

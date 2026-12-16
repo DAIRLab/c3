@@ -274,12 +274,43 @@ void RolloutModeFixedQP::AddInputConstraint(const MatrixXd& A,
   }
 }
 
+void RolloutModeFixedQP::AddScaledConstraint(
+    const MatrixXd& A, const VectorXd& lb, const VectorXd& ub,
+    const Eigen::Array<bool, Eigen::Dynamic, 1>& scaled_column,
+    const drake::solvers::VectorXDecisionVariable& vars) {
+  DRAKE_DEMAND(A.cols() == vars.size());
+  DRAKE_DEMAND(scaled_column.size() == A.cols());
+  // Coefficients for a scaling of 1; SolveQP sets them for the actual one.
+  auto binding = prog_.AddLinearConstraint(A, lb, ub, vars);
+  user_constraints_.push_back(binding);
+  scaled_constraints_.push_back({binding, A, lb, ub, scaled_column});
+}
+
 void RolloutModeFixedQP::AddForceConstraint(const MatrixXd& A,
                                             const VectorXd& lb,
                                             const VectorXd& ub) {
+  const Eigen::Array<bool, Eigen::Dynamic, 1> scaled =
+      Eigen::Array<bool, Eigen::Dynamic, 1>::Constant(n_lambda_, true);
   for (int i = 0; i < N_; ++i) {
-    user_constraints_.push_back(
-        prog_.AddLinearConstraint(A, lb, ub, lambda_[i]));
+    AddScaledConstraint(A, lb, ub, scaled, lambda_[i]);
+  }
+}
+
+void RolloutModeFixedQP::AddStageConstraint(const MatrixXd& A,
+                                            const VectorXd& lb,
+                                            const VectorXd& ub) {
+  const int m = n_lambda_;
+  DRAKE_THROW_UNLESS(n_z_ == n_x_ + 2 * m + n_u_);
+  DRAKE_THROW_UNLESS(A.cols() == n_z_ + n_x_);
+  // [x_k, λ_k, u_k, η_k, x_{k+1}]: λ and η are scaled in C3
+  Eigen::Array<bool, Eigen::Dynamic, 1> scaled =
+      Eigen::Array<bool, Eigen::Dynamic, 1>::Constant(A.cols(), false);
+  scaled.segment(n_x_, m) = true;
+  scaled.segment(n_x_ + m + n_u_, m) = true;
+  for (int k = 0; k < N_; ++k) {
+    drake::solvers::VectorXDecisionVariable vars(A.cols());
+    vars << x_[k], lambda_[k], u_[k], eta_[k], x_[k + 1];
+    AddScaledConstraint(A, lb, ub, scaled, vars);
   }
 }
 
@@ -288,6 +319,7 @@ void RolloutModeFixedQP::RemoveConstraints() {
     prog_.RemoveConstraint(constraint);
   }
   user_constraints_.clear();
+  scaled_constraints_.clear();
   // The state constraints' slack variables stay in the program (it cannot
   // remove variables) for reuse; unused ones settle at 0 under their cost.
   std::fill(state_slack_used_.begin(), state_slack_used_.end(), 0);
@@ -445,6 +477,17 @@ bool RolloutModeFixedQP::SolveQP(const VectorXd& x0, const C3Data& data) {
       }
     }
     mode_constraints_[i]->UpdateCoefficients(mode_constraint_A_, lb, ub);
+  }
+
+  // User constraints on C3's scaled λ, η: C3 enforces A [.., λ/s, .., η/s, ..]
+  // in [lb, ub], so the physical-unit columns are A's divided by s.
+  for (const auto& c : scaled_constraints_) {
+    const VectorXd column_scale =
+        c.scaled_column.select(VectorXd::Constant(c.A.cols(),
+                                                  1.0 / data.lambda_scaling),
+                               VectorXd::Ones(c.A.cols()));
+    c.binding.evaluator()->UpdateCoefficients(c.A * column_scale.asDiagonal(),
+                                              c.lb, c.ub);
   }
 
   // Target cost w.r.t. x_desired, with quaternion blocks centered about the
