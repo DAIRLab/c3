@@ -1,5 +1,8 @@
 #include "lcs.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "drake/solvers/moby_lcp_solver.h"
 
 using Eigen::MatrixXd;
@@ -57,19 +60,69 @@ double LCS::ScaleComplementarityDynamics() {
   return scale;
 }
 
+namespace {
+// Solves 0 <= z _|_ Mz + q >= 0 given which entries of z are positive.
+// Returns false if that guess does not solve the LCP.
+bool SolveLcpInMode(const MatrixXd& M, const VectorXd& q,
+                    const std::vector<int>& active, VectorXd* z) {
+  constexpr double kTol = 1e-9;
+  const int n = q.size();
+  const int n_active = active.size();
+  if (n_active > 0 && active.back() >= n) return false;
+  z->setZero(n);
+  if (n_active > 0) {
+    const MatrixXd M_active = M(active, active);
+    const VectorXd z_active = M_active.partialPivLu().solve(-q(active));
+    if (!z_active.allFinite() || z_active.minCoeff() < -kTol) return false;
+    for (int i = 0; i < n_active; i++) (*z)(active[i]) = z_active(i);
+  }
+  const VectorXd w = M * (*z) + q;
+  if (w.minCoeff() < -kTol) return false;
+  // Also catches a singular active block.
+  for (int i : active) {
+    if (std::abs(w(i)) > 1e-7) return false;
+  }
+  *z = z->cwiseMax(0);
+  return true;
+}
+}  // namespace
+
 const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
                              const LCSSimulateConfig& config,
                              VectorXd* force_out) const {
   VectorXd x_final;
   VectorXd force;
+  const VectorXd q = E_[0] * x_init + c_[0] + H_[0] * u;
   drake::solvers::MobyLcpSolver LcpSolver;
-  if (config.regularized) {
+  bool solved = false;
+  if (config.mode_guesses != nullptr) {
+    auto& modes = *config.mode_guesses;
+    for (size_t k = 0; k < modes.size(); k++) {
+      if (!SolveLcpInMode(F_[0], q, modes[k], &force)) continue;
+      std::rotate(modes.begin(), modes.begin() + k, modes.begin() + k + 1);
+      solved = true;
+      break;
+    }
+  }
+  if (solved) {
+    // force is already set.
+  } else if (config.regularized) {
     LcpSolver.SolveLcpLemkeRegularized(
-        F_[0], E_[0] * x_init + c_[0] + H_[0] * u, &force, config.min_exp,
+        F_[0], q, &force, config.min_exp,
         config.step_exp, config.max_exp, config.piv_tol, config.zero_tol);
   } else {
-    LcpSolver.SolveLcpLemke(F_[0], E_[0] * x_init + c_[0] + H_[0] * u, &force,
-                            config.piv_tol, config.zero_tol);
+    LcpSolver.SolveLcpLemke(F_[0], q, &force, config.piv_tol, config.zero_tol);
+  }
+  if (!solved && config.mode_guesses != nullptr) {
+    std::vector<int> active;
+    for (int i = 0; i < force.size(); i++) {
+      if (force(i) > 1e-12) active.push_back(i);
+    }
+    auto& modes = *config.mode_guesses;
+    modes.insert(modes.begin(), std::move(active));
+    if (static_cast<int>(modes.size()) > config.max_mode_guesses) {
+      modes.pop_back();
+    }
   }
   x_final = A_[0] * x_init + B_[0] * u + D_[0] * force + d_[0];
   if (force_out != nullptr) {

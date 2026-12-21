@@ -490,6 +490,32 @@ TEST_F(TrajectoryEvaluatorTest, QuadraticCostWithStartEndIndexArguments) {
       TrajectoryEvaluator::ComputeQuadraticTrajectoryCost(0, 4, x, x_des, Q));
 }
 
+// With a positive definite F the LCP has one solution, so guessing the contact
+// mode from recent solves must give the same trajectory as Lemke alone.
+GTEST_TEST(LCSModeGuessTest, MatchesLemke) {
+  std::srand(1);
+  const int n = 6, m = 2, l = 20, steps = 200;
+  auto R = [](int r, int c) -> MatrixXd { return MatrixXd::Random(r, c); };
+  const MatrixXd G = R(l, l);
+  LCS lcs(0.9 * MatrixXd::Identity(n, n), R(n, m), 0.05 * R(n, l),
+          0.1 * R(n, 1), R(l, n),
+          G * G.transpose() + 0.1 * MatrixXd::Identity(l, l), R(l, m), R(l, 1),
+          1, 0.1);
+  std::vector<std::vector<int>> modes;
+  LCSSimulateConfig with_guesses;
+  with_guesses.mode_guesses = &modes;
+  VectorXd x = R(n, 1);
+  for (int k = 0; k < steps; k++) {
+    const VectorXd u = VectorXd::Constant(m, std::sin(0.05 * k));
+    const VectorXd x_lemke = lcs.Simulate(x, u);
+    const VectorXd x_guess = lcs.Simulate(x, u, with_guesses);
+    ASSERT_LT((x_lemke - x_guess).lpNorm<Eigen::Infinity>(), 1e-6) << k;
+    x = x_lemke;
+  }
+  EXPECT_FALSE(modes.empty());
+  EXPECT_LE(static_cast<int>(modes.size()), with_guesses.max_mode_guesses);
+}
+
 TEST_F(TrajectoryEvaluatorTest, SimulatePDControlWithLCSTest) {
   const int n = 4;  // 4 states: 2 positions, 2 velocities
   const int k = 2;  // 2 inputs

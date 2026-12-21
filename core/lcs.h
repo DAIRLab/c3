@@ -17,6 +17,14 @@ struct LCSSimulateConfig {
   int min_exp = -20;
   int step_exp = 1;
   int max_exp = 1;
+  // Optional: recent contact modes (which entries of lambda are positive),
+  // most recent first, owned by the caller and updated by every solve.
+  // Simulate first tries each one with a linear solve and accepts it only if
+  // the result satisfies the LCP; Lemke runs if none does.  Where the LCP has
+  // several solutions this can pick a different one than Lemke.  Not thread
+  // safe: use one list per thread.
+  std::vector<std::vector<int>>* mode_guesses = nullptr;
+  int max_mode_guesses = 4;
 
   LCSSimulateConfig() = default;
 };
