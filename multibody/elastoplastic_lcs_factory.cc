@@ -393,6 +393,14 @@ void ElastoPlasticLCSFactory::FormulateInternalPlasticContactDynamics(
   F_int.block(0, n_internal_contacts_, n_internal_contacts_, n_sigma) = -Ep_t;
   F_int.block(n_internal_contacts_, 0, n_sigma, n_internal_contacts_) =
       Ep_t.transpose();
+  // Viscoplastic flow: yield - sum(sigma) + c * slack >= 0 _|_ slack >= 0,
+  // where the slack equals the joint's slide speed when it slides.
+  if (options_.plastic_flow_damping.has_value() &&
+      options_.plastic_flow_damping.value() > 0) {
+    F_int.block(0, 0, n_internal_contacts_, n_internal_contacts_) =
+        options_.plastic_flow_damping.value() *
+        MatrixXd::Identity(n_internal_contacts_, n_internal_contacts_);
+  }
   F_int.block(n_internal_contacts_, n_internal_contacts_, n_sigma, n_sigma) =
       dt_ * Jp * MinvJp_t_T;
 

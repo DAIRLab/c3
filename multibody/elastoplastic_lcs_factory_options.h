@@ -109,12 +109,21 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
   std::optional<std::vector<ElastoPlasticContactPairConfig>>
       internal_contact_pair_configs;
 
+  // Optional viscoplastic (Bingham) flow coefficient c [N s/m] shared by all
+  // plastic joints.  Unset or 0: rate-independent plasticity, where a joint
+  // pushed past its yield force slides with no resistance beyond the yield
+  // force.  With c > 0, a sliding joint carries yield + c * (slide speed), so
+  // the flow rate grows linearly with the excess force.  Enters the LCS as a
+  // diagonal entry c on each joint's slack complementarity row.
+  std::optional<double> plastic_flow_damping;
+
   template <typename Archive>
   void Serialize(Archive* a) {
     LCSFactoryOptions::Serialize(a);
     a->Visit(DRAKE_NVP(deformation_model));
     a->Visit(DRAKE_NVP(num_internal_contacts));
     a->Visit(DRAKE_NVP(internal_contact_pair_configs));
+    a->Visit(DRAKE_NVP(plastic_flow_damping));
 
     DRAKE_DEMAND(deformation_model ==
                  "plastic");  // TODO @bibit other deformation models currently
