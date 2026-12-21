@@ -378,6 +378,20 @@ LCS ElastoPlasticLCSFactory::GenerateLCS() {
     }
   }
 
+  // T-029: with viscoplastic flow, each joint's slack row is a force [N]
+  // (yield - net force + c * slide speed) while its complementarity variable
+  // is a slide speed [m/s].  C3's per-pair projection then has a spurious
+  // fixed point (negative slide speeds, ADMM residual ~1).  Dividing the row
+  // by c puts both in m/s; the LCP's solutions are unchanged.
+  if (options_.plastic_flow_damping.has_value() &&
+      options_.plastic_flow_damping.value() > 0) {
+    const double inv_c = 1.0 / options_.plastic_flow_damping.value();
+    E.middleRows(n_lambda_, n_internal_contacts_) *= inv_c;
+    F.middleRows(n_lambda_, n_internal_contacts_) *= inv_c;
+    H.middleRows(n_lambda_, n_internal_contacts_) *= inv_c;
+    c.segment(n_lambda_, n_internal_contacts_) *= inv_c;
+  }
+
   return LCS(A, B, D, d, E, F, H, c, options_.N, dt_);  // Return the system;
 };
 
