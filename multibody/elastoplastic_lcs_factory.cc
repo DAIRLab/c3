@@ -403,6 +403,14 @@ void ElastoPlasticLCSFactory::FormulateInternalPlasticContactDynamics(
   }
   F_int.block(n_internal_contacts_, n_internal_contacts_, n_sigma, n_sigma) =
       dt_ * Jp * MinvJp_t_T;
+  // Creep: relative speed + slide + e * sigma >= 0 _|_ sigma >= 0.
+  if (options_.plastic_creep_compliance.has_value() &&
+      options_.plastic_creep_compliance.value() > 0) {
+    F_int.block(n_internal_contacts_, n_internal_contacts_, n_sigma,
+                n_sigma) +=
+        options_.plastic_creep_compliance.value() *
+        MatrixXd::Identity(n_sigma, n_sigma);
+  }
 
   // Formulate H_int matrix (plasticity-input) (n_lambda_internal, n_u)
   H_int.block(n_internal_contacts_, 0, n_sigma, n_u_) = dt_ * Jp * Jf_u;

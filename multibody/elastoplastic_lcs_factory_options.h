@@ -117,6 +117,14 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
   // diagonal entry c on each joint's slack complementarity row.
   std::optional<double> plastic_flow_damping;
 
+  // Optional creep compliance e [(m/s)/N] shared by all plastic joints.  Unset
+  // or 0: a joint below its yield force is rigid.  With e > 0, a loaded joint
+  // also deforms at relative speed e * (its plastic force) below yield (a
+  // series damper), which gives the planner a smooth response to small
+  // pushes.  Enters the LCS as e on the diagonal of each joint's two plastic
+  // force rows.
+  std::optional<double> plastic_creep_compliance;
+
   template <typename Archive>
   void Serialize(Archive* a) {
     LCSFactoryOptions::Serialize(a);
@@ -124,6 +132,7 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
     a->Visit(DRAKE_NVP(num_internal_contacts));
     a->Visit(DRAKE_NVP(internal_contact_pair_configs));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
+    a->Visit(DRAKE_NVP(plastic_creep_compliance));
 
     DRAKE_DEMAND(deformation_model ==
                  "plastic");  // TODO @bibit other deformation models currently
