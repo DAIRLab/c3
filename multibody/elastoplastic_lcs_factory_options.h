@@ -119,10 +119,10 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
 
   // Optional creep compliance e [(m/s)/N] shared by all plastic joints.  Unset
   // or 0: a joint below its yield force is rigid.  With e > 0, a loaded joint
-  // also deforms at relative speed e * (its plastic force) below yield (a
-  // series damper), which gives the planner a smooth response to small
-  // pushes.  Enters the LCS as e on the diagonal of each joint's two plastic
-  // force rows.
+  // also deforms at relative speed e * (its net plastic force) below yield
+  // (a series damper), which gives the planner a smooth response to small
+  // pushes.  Enters the LCS as the 2x2 block e [1 -1; -1 1] on each joint's
+  // (sigma+, sigma-) rows; ADMM converges with it (T-022).
   std::optional<double> plastic_creep_compliance;
 
   template <typename Archive>

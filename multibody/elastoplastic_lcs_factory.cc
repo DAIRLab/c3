@@ -403,13 +403,21 @@ void ElastoPlasticLCSFactory::FormulateInternalPlasticContactDynamics(
   }
   F_int.block(n_internal_contacts_, n_internal_contacts_, n_sigma, n_sigma) =
       dt_ * Jp * MinvJp_t_T;
-  // Creep: relative speed + slide + e * sigma >= 0 _|_ sigma >= 0.
+  // Creep: relative speed + slide + e * (net joint force) >= 0 _|_ sigma >= 0,
+  // with net force sigma+ - sigma- for the sigma+ row (and its negative for
+  // the sigma- row), so a joint below yield slides at speed e * net force.
+  // The 2x2 block e [1 -1; -1 1] keeps F PSD and, unlike e * I, leaves the
+  // sticking mode (both sigma > 0, slack 0) consistent, which C3's per-pair
+  // projection needs to converge.
   if (options_.plastic_creep_compliance.has_value() &&
       options_.plastic_creep_compliance.value() > 0) {
-    F_int.block(n_internal_contacts_, n_internal_contacts_, n_sigma,
-                n_sigma) +=
-        options_.plastic_creep_compliance.value() *
-        MatrixXd::Identity(n_sigma, n_sigma);
+    const double e = options_.plastic_creep_compliance.value();
+    Eigen::Matrix2d creep_block;
+    creep_block << e, -e, -e, e;
+    for (int i = 0; i < n_internal_contacts_; i++) {
+      F_int.block(n_internal_contacts_ + 2 * i, n_internal_contacts_ + 2 * i,
+                  2, 2) += creep_block;
+    }
   }
 
   // Formulate H_int matrix (plasticity-input) (n_lambda_internal, n_u)
