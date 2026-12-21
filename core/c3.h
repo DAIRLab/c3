@@ -198,6 +198,17 @@ class C3 {
   std::vector<Eigen::VectorXd> GetDesiredState() { return x_desired_; }
   const LCS& GetLCS() const { return lcs_; }
 
+  /**
+   * Replaces the stored solution by a plan chosen outside C3, e.g. by a
+   * sampling controller that compares the C3 plan with heuristic plans under
+   * its own cost.  x holds at least N states (x[0] the initial state) and u
+   * at least N inputs.  The x, u parts of the full solution z are set, its
+   * contact force part and the force solution are set to zero, and the other
+   * parts of z are left as the last solve set them.
+   */
+  void OverrideSolution(const std::vector<Eigen::VectorXd>& x,
+                        const std::vector<Eigen::VectorXd>& u);
+
   bool GetPenalizeInputChange() const {
     return options_.penalize_input_change.value_or(true);
   }

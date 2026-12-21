@@ -212,6 +212,21 @@ void C3::ScaleLCS() {
   AnDn_ = lcs_.ScaleComplementarityDynamics();
 }
 
+void C3::OverrideSolution(const vector<VectorXd>& x,
+                          const vector<VectorXd>& u) {
+  DRAKE_THROW_UNLESS(static_cast<int>(x.size()) >= N_);
+  DRAKE_THROW_UNLESS(static_cast<int>(u.size()) >= N_);
+  for (int i = 0; i < N_; i++) {
+    DRAKE_THROW_UNLESS(x[i].size() == n_x_ && u[i].size() == n_u_);
+    x_sol_->at(i) = x[i];
+    u_sol_->at(i) = u[i];
+    lambda_sol_->at(i).setZero();
+    z_sol_->at(i).segment(0, n_x_) = x[i];
+    z_sol_->at(i).segment(n_x_, n_lambda_).setZero();
+    z_sol_->at(i).segment(n_x_ + n_lambda_, n_u_) = u[i];
+  }
+}
+
 void C3::UpdateLCS(const LCS& lcs) {
   DRAKE_DEMAND(lcs_.HasSameDimensionsAs(lcs));
 
