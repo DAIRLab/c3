@@ -130,6 +130,10 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
   // so the body does not sag in the model at rest; only added loads creep.
   std::optional<bool> plastic_creep_gravity_compensation;
 
+  // Optional: if true (Anitescu contact only), external contacts that start
+  // in penetration (phi < 0) get no push-out term (phi treated as 0).
+  std::optional<bool> clamp_penetration;
+
   template <typename Archive>
   void Serialize(Archive* a) {
     LCSFactoryOptions::Serialize(a);
@@ -139,6 +143,7 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
     a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
+    a->Visit(DRAKE_NVP(clamp_penetration));
 
     DRAKE_DEMAND(deformation_model ==
                  "plastic");  // TODO @bibit other deformation models currently

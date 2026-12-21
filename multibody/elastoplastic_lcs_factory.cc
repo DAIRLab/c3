@@ -313,6 +313,19 @@ LCS ElastoPlasticLCSFactory::GenerateLCS() {
 
   /*============== Formulate full D, E, F, G and c Matrices ==================*/
 
+  // Optional: drop the push-out term of penetrating external contacts
+  // (phi < 0 -> 0), so a model whose collision geometry starts inside the
+  // ground or another body is at rest instead of launched apart (T-025).
+  if (options_.clamp_penetration.value_or(false) &&
+      contact_model_ == ContactModel::kAnitescu) {
+    for (int i = 0; i < n_contacts_; i++) {
+      if (phi(i) < 0) {
+        c.segment(Jt_row_sizes_.segment(0, i).sum(), Jt_row_sizes_(i))
+            .array() -= phi(i) / dt_;
+      }
+    }
+  }
+
   // Gravity-compensated creep: creep acts on each joint's net force minus its
   // rest load f0, so the body at rest under gravity is an equilibrium and only
   // added loads (pushes) make joints creep.  f0 comes from the LCP without
