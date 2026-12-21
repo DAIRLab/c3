@@ -125,6 +125,11 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
   // (sigma+, sigma-) rows; ADMM converges with it (T-022).
   std::optional<double> plastic_creep_compliance;
 
+  // Optional: if true (and creep is on), creep acts on each joint's net force
+  // minus its rest load under gravity (from a rest LCP solved per LCS build),
+  // so the body does not sag in the model at rest; only added loads creep.
+  std::optional<bool> plastic_creep_gravity_compensation;
+
   template <typename Archive>
   void Serialize(Archive* a) {
     LCSFactoryOptions::Serialize(a);
@@ -133,6 +138,7 @@ struct ElastoPlasticLCSFactoryOptions : LCSFactoryOptions {
     a->Visit(DRAKE_NVP(internal_contact_pair_configs));
     a->Visit(DRAKE_NVP(plastic_flow_damping));
     a->Visit(DRAKE_NVP(plastic_creep_compliance));
+    a->Visit(DRAKE_NVP(plastic_creep_gravity_compensation));
 
     DRAKE_DEMAND(deformation_model ==
                  "plastic");  // TODO @bibit other deformation models currently

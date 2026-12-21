@@ -1,5 +1,9 @@
 #include "multibody/elastoplastic_lcs_factory.h"
 
+#include <iostream>
+
+#include "drake/solvers/moby_lcp_solver.h"
+
 namespace c3 {
 namespace multibody {
 
@@ -308,6 +312,58 @@ LCS ElastoPlasticLCSFactory::GenerateLCS() {
   c.segment(n_lambda_, n_lambda_internal_) = c_int;
 
   /*============== Formulate full D, E, F, G and c Matrices ==================*/
+
+  // Gravity-compensated creep: creep acts on each joint's net force minus its
+  // rest load f0, so the body at rest under gravity is an equilibrium and only
+  // added loads (pushes) make joints creep.  f0 comes from the LCP without
+  // creep at the current configuration, zero velocity and the input that best
+  // cancels the actuated bodies' acceleration (e.g. EE gravity compensation).
+  if (options_.plastic_creep_compliance.has_value() &&
+      options_.plastic_creep_compliance.value() > 0 &&
+      options_.plastic_creep_gravity_compensation.value_or(false)) {
+    const double e = options_.plastic_creep_compliance.value();
+    const int sigma_start = n_lambda_ + n_internal_contacts_;
+    MatrixXd F_rest = F;
+    for (int i = 0; i < n_internal_contacts_; i++) {
+      F_rest.block(sigma_start + 2 * i, sigma_start + 2 * i, 2, 2) -=
+          (MatrixXd(2, 2) << e, -e, -e, e).finished();
+    }
+    VectorXd x_rest(n_x_);
+    x_rest << plant_.GetPositions(context_), VectorXd::Zero(n_v_);
+    const MatrixXd B_v = B.bottomRows(n_v_);
+    const VectorXd r_v = (A * x_rest + d).tail(n_v_);
+    const VectorXd u_hold = B_v.completeOrthogonalDecomposition().solve(-r_v);
+    // Remove the penetration correction (phi < 0 -> 0) from the rest problem,
+    // so f0 holds only the static load and not a push-out impulse.
+    VectorXd c_rest = c;
+    if (contact_model_ == ContactModel::kAnitescu) {
+      for (int i = 0; i < n_contacts_; i++) {
+        if (phi(i) < 0) {
+          c_rest.segment(Jt_row_sizes_.segment(0, i).sum(), Jt_row_sizes_(i))
+              .array() -= phi(i) / dt_;
+        }
+      }
+    }
+    VectorXd lambda_rest;
+    drake::solvers::MobyLcpSolver lcp_solver;
+    const VectorXd q_rest = E * x_rest + c_rest + H * u_hold;
+    bool ok = lcp_solver.SolveLcpLemke(F_rest, q_rest, &lambda_rest);
+    if (!ok) {
+      ok = lcp_solver.SolveLcpLemkeRegularized(F_rest, q_rest, &lambda_rest);
+    }
+    if (ok && lambda_rest.size() == F.rows() && lambda_rest.allFinite()) {
+      for (int i = 0; i < n_internal_contacts_; i++) {
+        const double f0 = lambda_rest(sigma_start + 2 * i) -
+                          lambda_rest(sigma_start + 2 * i + 1);
+        c(sigma_start + 2 * i) -= e * f0;
+        c(sigma_start + 2 * i + 1) += e * f0;
+      }
+    } else {
+      std::cerr << "ElastoPlasticLCSFactory: rest LCP for creep gravity "
+                   "compensation failed; using uncompensated creep."
+                << std::endl;
+    }
+  }
 
   return LCS(A, B, D, d, E, F, H, c, options_.N, dt_);  // Return the system;
 };
