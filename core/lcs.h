@@ -25,6 +25,10 @@ struct LCSSimulateConfig {
   // safe: use one list per thread.
   std::vector<std::vector<int>>* mode_guesses = nullptr;
   int max_mode_guesses = 4;
+  // Optional: before Drake's Lemke solver, try LemkeActiveSet (lemke.h), which
+  // is much faster on large problems.  Its result is used only if it satisfies
+  // the LCP.
+  bool fast_lemke = false;
 
   LCSSimulateConfig() = default;
 };

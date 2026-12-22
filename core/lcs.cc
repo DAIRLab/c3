@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/lemke.h"
+
 #include "drake/solvers/moby_lcp_solver.h"
 
 using Eigen::MatrixXd;
@@ -94,15 +96,20 @@ const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
   VectorXd force;
   const VectorXd q = E_[0] * x_init + c_[0] + H_[0] * u;
   drake::solvers::MobyLcpSolver LcpSolver;
-  bool solved = false;
+  bool solved = false, guessed = false;
   if (config.mode_guesses != nullptr) {
     auto& modes = *config.mode_guesses;
     for (size_t k = 0; k < modes.size(); k++) {
       if (!SolveLcpInMode(F_[0], q, modes[k], &force)) continue;
       std::rotate(modes.begin(), modes.begin() + k, modes.begin() + k + 1);
-      solved = true;
+      solved = guessed = true;
       break;
     }
+  }
+  if (!solved && config.fast_lemke) {
+    std::vector<int> active;
+    solved = LemkeActiveSet(F_[0], q, &active) &&
+             SolveLcpInMode(F_[0], q, active, &force);
   }
   if (solved) {
     // force is already set.
@@ -113,7 +120,7 @@ const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
   } else {
     LcpSolver.SolveLcpLemke(F_[0], q, &force, config.piv_tol, config.zero_tol);
   }
-  if (!solved && config.mode_guesses != nullptr) {
+  if (!guessed && config.mode_guesses != nullptr) {
     std::vector<int> active;
     for (int i = 0; i < force.size(); i++) {
       if (force(i) > 1e-12) active.push_back(i);

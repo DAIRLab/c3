@@ -8,6 +8,7 @@
 #include "core/c3_plus.h"
 #include "core/c3_qp.h"
 #include "core/lcs.h"
+#include "core/lemke.h"
 #include "core/test/c3_cartpole_problem.hpp"
 #include "core/traj_eval.h"
 
@@ -514,6 +515,33 @@ GTEST_TEST(LCSModeGuessTest, MatchesLemke) {
   }
   EXPECT_FALSE(modes.empty());
   EXPECT_LE(static_cast<int>(modes.size()), with_guesses.max_mode_guesses);
+}
+
+// LemkeActiveSet must solve what Drake's Lemke solver solves, on problems with a
+// unique solution and on contact-like ones (positive semidefinite M).
+GTEST_TEST(LemkeActiveSetTest, SolvesLcp) {
+  std::srand(2);
+  for (int k = 0; k < 200; k++) {
+    const int n = 1 + k % 40;
+    const int rank = k % 2 == 0 ? n : std::max(1, n / 2);
+    const MatrixXd G = MatrixXd::Random(n, rank);
+    // Feasible by construction: q = w - M z with z, w >= 0.
+    const MatrixXd M = G * G.transpose();
+    const VectorXd z0 = VectorXd::Random(n).cwiseMax(0);
+    const VectorXd w0 = VectorXd::Random(n).cwiseMax(0);
+    const VectorXd q = w0 - M * z0;
+    std::vector<int> active;
+    ASSERT_TRUE(LemkeActiveSet(M, q, &active)) << k;
+    VectorXd z = VectorXd::Zero(n);
+    if (!active.empty()) {
+      const MatrixXd M_active = M(active, active);
+      z(active) = M_active.colPivHouseholderQr().solve(-q(active));
+    }
+    const VectorXd w = M * z + q;
+    EXPECT_GE(z.minCoeff(), -1e-7) << k;
+    EXPECT_GE(w.minCoeff(), -1e-7) << k;
+    EXPECT_NEAR(z.dot(w), 0, 1e-6) << k;
+  }
 }
 
 TEST_F(TrajectoryEvaluatorTest, SimulatePDControlWithLCSTest) {
