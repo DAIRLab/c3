@@ -209,6 +209,15 @@ class C3 {
   void OverrideSolution(const std::vector<Eigen::VectorXd>& x,
                         const std::vector<Eigen::VectorXd>& u);
 
+  /**
+   * Starts the ADMM iterations of the following solves from the given
+   * projections instead of the default ones (C3Options::delta_option), e.g.
+   * from the contact forces of a rollout, so that ADMM starts in that rollout's
+   * contact mode.  One vector per step, laid out like z (see GetFullSolution)
+   * and in physical units.  An empty vector restores the default.
+   */
+  void SetInitialDelta(const std::vector<Eigen::VectorXd>& delta);
+
   bool GetPenalizeInputChange() const {
     return options_.penalize_input_change.value_or(true);
   }
@@ -232,6 +241,7 @@ class C3 {
      const std::vector<Eigen::VectorXd>& x_des, const C3Options& options,
      int z_size);
 
+  std::vector<Eigen::VectorXd> initial_delta_;
   std::vector<std::vector<Eigen::VectorXd>> warm_start_delta_;
   std::vector<std::vector<Eigen::VectorXd>> warm_start_binary_;
   std::vector<std::vector<Eigen::VectorXd>> warm_start_x_;

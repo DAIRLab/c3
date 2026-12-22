@@ -953,6 +953,29 @@ TYPED_TEST(C3CartpoleTypedTest, ComputeCost) {
 }
 
 // Test that SetFallbackSolution correctly sets state to x0 and zeros inputs
+// Explicit zero projections are the default (delta_option 0); others change the
+// solution, and are given in physical units.
+TYPED_TEST(C3CartpoleTypedTest, SetInitialDelta) {
+  this->options.delta_option = 0;
+  this->options.admm_iter = 2;
+  TypeParam opt(*this->pSystem, this->cost, this->xdesired, this->options);
+  opt.Solve(this->x0);
+  const vector<VectorXd> u_default = opt.GetInputSolution();
+  vector<VectorXd> delta(this->N, VectorXd::Zero(opt.GetZSize()));
+  opt.SetInitialDelta(delta);
+  opt.Solve(this->x0);
+  EXPECT_TRUE(opt.GetInputSolution()[0].isApprox(u_default[0], 1e-6));
+  for (VectorXd& d : delta) d.segment(this->n, this->m).setConstant(5.0);
+  opt.SetInitialDelta(delta);
+  opt.Solve(this->x0);
+  EXPECT_FALSE(opt.GetInputSolution()[0].isApprox(u_default[0], 1e-6));
+  opt.SetInitialDelta({});
+  opt.Solve(this->x0);
+  EXPECT_TRUE(opt.GetInputSolution()[0].isApprox(u_default[0], 1e-6));
+  delta[0].conservativeResize(3);
+  EXPECT_THROW(opt.SetInitialDelta(delta), std::exception);
+}
+
 TEST_F(C3CartpoleTest, FallbackSolutionSetsStateAndZerosInputs) {
   // Solve once normally to populate internal solution vectors
   pOpt->Solve(x0);

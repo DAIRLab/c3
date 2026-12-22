@@ -329,6 +329,14 @@ void C3::Solve(const VectorXd& x0) {
     delta_init.head(n_x_) = x0;
   }
   vector<VectorXd> delta(N_, delta_init);
+  if (!initial_delta_.empty()) {
+    delta = initial_delta_;
+    for (VectorXd& delta_i : delta) {
+      // lambda, and eta if z has it, are scaled with the LCS.
+      delta_i.segment(n_x_, n_lambda_) /= AnDn_;
+      delta_i.tail(n_z_ - n_x_ - n_lambda_ - n_u_) /= AnDn_;
+    }
+  }
   vector<VectorXd> w(N_, VectorXd::Zero(n_z_));
   vector<MatrixXd> G = cost_matrices_.G;
 
@@ -374,6 +382,14 @@ void C3::Solve(const VectorXd& x0) {
       std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count() /
       1e6;
   drake::log()->debug("C3::Solve completed in {} seconds.", solve_time_);
+}
+
+void C3::SetInitialDelta(const vector<VectorXd>& delta) {
+  DRAKE_THROW_UNLESS(delta.empty() || static_cast<int>(delta.size()) == N_);
+  for (const VectorXd& delta_i : delta) {
+    DRAKE_THROW_UNLESS(delta_i.size() == n_z_);
+  }
+  initial_delta_ = delta;
 }
 
 void C3::ADMMStep(const VectorXd& x0, vector<VectorXd>* delta,
