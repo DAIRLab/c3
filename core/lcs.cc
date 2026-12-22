@@ -91,16 +91,17 @@ bool SolveLcpInMode(const MatrixXd& M, const VectorXd& q,
 
 const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
                              const LCSSimulateConfig& config,
-                             VectorXd* force_out) const {
+                             VectorXd* force_out, int step) const {
+  DRAKE_DEMAND(0 <= step && step < N_);
   VectorXd x_final;
   VectorXd force;
-  const VectorXd q = E_[0] * x_init + c_[0] + H_[0] * u;
+  const VectorXd q = E_[step] * x_init + c_[step] + H_[step] * u;
   drake::solvers::MobyLcpSolver LcpSolver;
   bool solved = false, guessed = false;
   if (config.mode_guesses != nullptr) {
     auto& modes = *config.mode_guesses;
     for (size_t k = 0; k < modes.size(); k++) {
-      if (!SolveLcpInMode(F_[0], q, modes[k], &force)) continue;
+      if (!SolveLcpInMode(F_[step], q, modes[k], &force)) continue;
       std::rotate(modes.begin(), modes.begin() + k, modes.begin() + k + 1);
       solved = guessed = true;
       break;
@@ -108,17 +109,17 @@ const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
   }
   if (!solved && config.fast_lemke) {
     std::vector<int> active;
-    solved = LemkeActiveSet(F_[0], q, &active) &&
-             SolveLcpInMode(F_[0], q, active, &force);
+    solved = LemkeActiveSet(F_[step], q, &active) &&
+             SolveLcpInMode(F_[step], q, active, &force);
   }
   if (solved) {
     // force is already set.
   } else if (config.regularized) {
     LcpSolver.SolveLcpLemkeRegularized(
-        F_[0], q, &force, config.min_exp,
+        F_[step], q, &force, config.min_exp,
         config.step_exp, config.max_exp, config.piv_tol, config.zero_tol);
   } else {
-    LcpSolver.SolveLcpLemke(F_[0], q, &force, config.piv_tol, config.zero_tol);
+    LcpSolver.SolveLcpLemke(F_[step], q, &force, config.piv_tol, config.zero_tol);
   }
   if (!guessed && config.mode_guesses != nullptr) {
     std::vector<int> active;
@@ -131,7 +132,7 @@ const VectorXd LCS::Simulate(const VectorXd& x_init, const VectorXd& u,
       modes.pop_back();
     }
   }
-  x_final = A_[0] * x_init + B_[0] * u + D_[0] * force + d_[0];
+  x_final = A_[step] * x_init + B_[step] * u + D_[step] * force + d_[step];
   if (force_out != nullptr) {
     *force_out = force;
   }

@@ -738,6 +738,31 @@ TEST_F(TrajectoryEvaluatorTest, MultiZeroOrderHoldAndDownsampleRoundTrip) {
       x_fine, u_fine_wrong, upsample_rate));
 }
 
+// Rollouts of a time-varying LCS must use the matrices of each step.
+TEST_F(TrajectoryEvaluatorTest, RolloutsUseTheMatricesOfEachStep) {
+  const int N = 3;
+  const MatrixXd I = MatrixXd::Identity(1, 1);
+  const MatrixXd Z = MatrixXd::Zero(1, 1);
+  const VectorXd z = VectorXd::Zero(1);
+  // x+ = x + u + lambda,  0 <= lambda _|_ lambda + c_k >= 0.
+  vector<VectorXd> c = {VectorXd::Constant(1, 1.0), VectorXd::Constant(1, -2.0),
+                        VectorXd::Constant(1, -5.0)};
+  LCS lcs(vector<MatrixXd>(N, I), vector<MatrixXd>(N, I),
+          vector<MatrixXd>(N, I), vector<VectorXd>(N, z),
+          vector<MatrixXd>(N, Z), vector<MatrixXd>(N, I),
+          vector<MatrixXd>(N, Z), c, 0.1);
+  const vector<VectorXd> u_plan(N, VectorXd::Constant(1, 0.5));
+  for (const bool fast : {false, true}) {
+    c3::LCSSimulateConfig config;
+    config.fast_lemke = fast;
+    const vector<VectorXd> x =
+        TrajectoryEvaluator::SimulateLCSOverTrajectory(z, u_plan, lcs, config);
+    EXPECT_NEAR(x[1](0), 0.5, 1e-9);
+    EXPECT_NEAR(x[2](0), 3.0, 1e-9);
+    EXPECT_NEAR(x[3](0), 8.5, 1e-9);
+  }
+}
+
 TEST_F(TrajectoryEvaluatorTest,
        SimulateLCSOverTrajectoryMatchesLinearDynamics) {
   const int n = 2;

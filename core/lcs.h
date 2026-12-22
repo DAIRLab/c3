@@ -76,13 +76,15 @@ class LCS {
    * @param config Configuration for the LCP solve
    * @param force_out If non-null, filled with the solved complementarity
    * force (lambda) for this step. Useful for diagnostics/debugging.
+   * @param step Which step's matrices to use, for a time-varying LCS.
    *
    * @return The state at the next timestep
    */
   const Eigen::VectorXd Simulate(
       const Eigen::VectorXd& x_init, const Eigen::VectorXd& u,
       const LCSSimulateConfig& config = LCSSimulateConfig(),
-      Eigen::VectorXd* force_out = nullptr) const;
+      Eigen::VectorXd* force_out = nullptr,
+      int step = 0) const;
 
   /*!
    * Accessors dynamics terms

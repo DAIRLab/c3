@@ -57,7 +57,7 @@ TrajectoryEvaluator::SimulatePDControlWithLCS(
     if (use_feedforward) {
       u[i] += u_plan[i];
     }
-    x[i + 1] = lcs.Simulate(x[i], u[i], config);
+    x[i + 1] = lcs.Simulate(x[i], u[i], config, nullptr, i);
   }
   return std::make_pair(x, u);
 }
@@ -119,7 +119,7 @@ TrajectoryEvaluator::SimulatePDControlWithLCSAndForces(
       u[i] += u_plan[i];
     }
     VectorXd force;
-    x[i + 1] = lcs.Simulate(x[i], u[i], config, &force);
+    x[i + 1] = lcs.Simulate(x[i], u[i], config, &force, i);
     lambda[i] = force;
   }
   return std::make_tuple(x, u, lambda);
@@ -203,7 +203,7 @@ vector<VectorXd> TrajectoryEvaluator::SimulateLCSOverTrajectory(
       vector<VectorXd>(N + 1, VectorXd::Zero(x_init.size()));
   x_sim[0] = x_init;
   for (int i = 0; i < N; i++) {
-    x_sim[i + 1] = lcs.Simulate(x_sim[i], u_plan[i], config);
+    x_sim[i + 1] = lcs.Simulate(x_sim[i], u_plan[i], config, nullptr, i);
   }
   return x_sim;
 }
