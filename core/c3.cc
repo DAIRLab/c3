@@ -480,8 +480,15 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
   try {
     MathematicalProgramResult result = osqp_.Solve(prog_);
     if (!result.is_success()) {
-      drake::log()->warn("C3::SolveQP failed to solve the QP with status: {}",
-                         result.get_solution_result());
+      const auto& details =
+          result.get_solver_details<drake::solvers::OsqpSolver>();
+      drake::log()->warn(
+          "C3::SolveQP failed to solve the QP with status: {} (OSQP status {}, "
+          "{} iterations, primal residual {:.2g}, dual residual {:.2g}, ADMM "
+          "iteration {}{})",
+          result.get_solution_result(), details.status_val, details.iter,
+          details.primal_res, details.dual_res, admm_iteration,
+          is_final_solve ? ", final" : "");
       SetFallbackSolution(x0, is_final_solve);
     } else {
       StoreQPResults(result, admm_iteration, is_final_solve);
