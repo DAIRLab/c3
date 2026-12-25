@@ -40,6 +40,7 @@ cc_library(
         "c3.cc",
         "c3_qp.cc",
         "c3_plus.cc",
+        "riccati_qp.cc",
     ] + select({
         "//tools:with_gurobi": [
             ":c3_miqp.cc",
@@ -53,6 +54,7 @@ cc_library(
         "c3_miqp.h",
         "c3_qp.h",
         "c3_plus.h",
+        "riccati_qp.h",
     ],
     data = [
         ":default_solver_options",
@@ -120,6 +122,16 @@ cc_test(
     env_inherit = [
         "GUROBI_HOME",
         "GRB_LICENSE_FILE"
+    ],
+    size = "small",
+)
+
+cc_test(
+    name = "riccati_qp_test",
+    srcs = ["test/riccati_qp_test.cc"],
+    deps = [
+        ":c3",
+        "@googletest//:gtest_main",
     ],
     size = "small",
 )

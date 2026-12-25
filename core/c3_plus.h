@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -7,6 +8,7 @@
 #include "c3.h"
 #include "c3_options.h"
 #include "lcs.h"
+#include "riccati_qp.h"
 
 namespace c3 {
 
@@ -45,6 +47,15 @@ class C3Plus final : public C3 {
          const C3Options& options);
   ~C3Plus() override = default;
 
+  /// Solve the QP steps with RiccatiQP instead of OSQP.  Same QPs, solved
+  /// exactly; needs diagonal G, no warm start and
+  /// constraints on states and inputs only (otherwise OSQP is used).  Changes
+  /// made through GetDynamicConstraints() or GetTargetCost() are not seen.
+  void set_use_riccati_qp(bool use) { use_riccati_qp_ = use; }
+  /// QPs solved by RiccatiQP, and those it left to OSQP.
+  int num_direct_qps() const { return num_direct_qps_; }
+  int num_osqp_fallbacks() const { return num_osqp_fallbacks_; }
+
   Eigen::VectorXd SolveSingleProjection(
       const Eigen::MatrixXd& U, const Eigen::VectorXd& delta_c,
       const Eigen::MatrixXd& E, const Eigen::MatrixXd& F,
@@ -61,6 +72,14 @@ class C3Plus final : public C3 {
                         bool is_final_solve) override;
   void StoreQPResults(const drake::solvers::MathematicalProgramResult& result,
                       int admm_iteration, bool is_final_solve) override;
+  bool SolveQPDirectly(const Eigen::VectorXd& x0,
+                       const std::vector<Eigen::MatrixXd>& G,
+                       const std::vector<Eigen::VectorXd>& WD,
+                       const std::vector<Eigen::VectorXd>& delta,
+                       int admm_iteration, bool is_final_solve) override;
+  // Row scaling of G in the QP step (ones, except in the final solve).
+  Eigen::VectorXd AugmentedCostScaling(const Eigen::VectorXd& delta,
+                                       bool is_final_solve) const;
   void UpdateLCS(const LCS& lcs) override;
   void SetInitialGuessQP(const Eigen::VectorXd& x0,
                          int admm_iteration) override;
@@ -69,6 +88,12 @@ class C3Plus final : public C3 {
 
   // Store the following constraint η = E * x + F * λ + H * u + c
   std::vector<drake::solvers::LinearEqualityConstraint*> eta_constraints_;
+
+  bool use_riccati_qp_ = false;
+  std::unique_ptr<RiccatiQP> riccati_qp_;
+  int riccati_qp_version_ = -1;
+  int num_direct_qps_ = 0;
+  int num_osqp_fallbacks_ = 0;
 };
 
 }  // namespace c3

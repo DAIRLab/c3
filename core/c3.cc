@@ -230,6 +230,7 @@ void C3::OverrideSolution(const vector<VectorXd>& x,
 void C3::UpdateLCS(const LCS& lcs) {
   DRAKE_DEMAND(lcs_.HasSameDimensionsAs(lcs));
 
+  problem_version_++;
   lcs_ = lcs;
   h_is_zero_ = lcs_.H()[0].isZero(0);
   ScaleLCS();
@@ -262,6 +263,7 @@ void C3::UpdateTarget(const vector<VectorXd>& x_des) {
 
 void C3::UpdateCostMatrices(const CostMatrices& costs) {
   DRAKE_DEMAND(cost_matrices_.HasSameDimensionsAs(costs));
+  problem_version_++;
   cost_matrices_ = costs;
 
   for (int i = 0; i < N_ + 1; ++i) {
@@ -473,6 +475,9 @@ vector<VectorXd> C3::SolveQP(const VectorXd& x0, const vector<MatrixXd>& G,
                              const vector<VectorXd>& WD,
                              const vector<VectorXd>& delta, int admm_iteration,
                              bool is_final_solve) {
+  if (SolveQPDirectly(x0, G, WD, delta, admm_iteration, is_final_solve)) {
+    return *z_sol_;
+  }
   AddAugmentedCost(G, WD, delta, is_final_solve);
   SetInitialGuessQP(x0, admm_iteration);
 
@@ -583,6 +588,7 @@ void C3::AddLinearConstraint(const MatrixXd& A, const VectorXd& lower_bound,
                              ConstraintVariable constraint) {
   DRAKE_DEMAND(lower_bound.size() == A.rows());
   DRAKE_DEMAND(upper_bound.size() == A.rows());
+  problem_version_++;
   switch (constraint) {
     case ConstraintVariable::STATE:
       DRAKE_DEMAND(A.cols() == n_x_);
@@ -621,6 +627,7 @@ void C3::AddLinearConstraint(const Eigen::RowVectorXd& A, double lower_bound,
 }
 
 void C3::RemoveConstraints() {
+  problem_version_++;
   for (auto& userconstraint : user_constraints_) {
     prog_.RemoveConstraint(userconstraint);
   }

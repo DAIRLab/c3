@@ -420,6 +420,20 @@ class C3 {
   virtual void SetFallbackSolution(const Eigen::VectorXd& x0,
                                    bool is_final_solve);
 
+  /// Solves the QP step without the MathematicalProgram and stores the result
+  /// as StoreQPResults does.  Returns false if it did not; OSQP then solves it.
+  virtual bool SolveQPDirectly(const Eigen::VectorXd& /*x0*/,
+                               const std::vector<Eigen::MatrixXd>& /*G*/,
+                               const std::vector<Eigen::VectorXd>& /*WD*/,
+                               const std::vector<Eigen::VectorXd>& /*delta*/,
+                               int /*admm_iteration*/,
+                               bool /*is_final_solve*/) {
+    return false;
+  }
+
+  /// Counts changes of the LCS, the cost matrices and the user's constraints.
+  int problem_version_ = 0;
+
   LCS lcs_;
   double AnDn_ = 1.0;  // Scaling factor for lambdas
   CostMatrices cost_matrices_;

@@ -1,5 +1,6 @@
 #include "c3_plus.h"
 
+#include <utility>
 #include <vector>
 
 #include <Eigen/Dense>
@@ -113,6 +114,101 @@ void C3Plus::StoreQPResults(const MathematicalProgramResult& result,
   }
 }
 
+VectorXd C3Plus::AugmentedCostScaling(const VectorXd& delta,
+                                      bool is_final_solve) const {
+  VectorXd GScaling = VectorXd::Ones(n_z_);
+  // Apply contact scaling to final solve if specified in options
+  if (is_final_solve &&
+      options_.final_augmented_cost_contact_scaling.has_value() &&
+      options_.final_augmented_cost_contact_indices.has_value()) {
+    for (int index : options_.final_augmented_cost_contact_indices.value()) {
+      // Scale lambda or eta based on whether the corresponding delta is zero
+      if (delta[n_x_ + index] == 0)
+        GScaling(n_x_ + index) *=
+            options_.final_augmented_cost_contact_scaling.value();
+      else
+        GScaling(n_x_ + n_lambda_ + n_u_ + index) *=
+            options_.final_augmented_cost_contact_scaling.value();
+    }
+  }
+  return GScaling;
+}
+
+bool C3Plus::SolveQPDirectly(const VectorXd& x0, const vector<MatrixXd>& G,
+                             const vector<VectorXd>& WD,
+                             const vector<VectorXd>& delta, int admm_iteration,
+                             bool is_final_solve) {
+  if (!use_riccati_qp_ || warm_start_ || h_is_zero_) return false;
+  if (riccati_qp_version_ != problem_version_) {
+    // Read the user's constraints from the program.
+    vector<RiccatiQP::Constraint> constraints;
+    for (const LinearConstraintBinding& binding : user_constraints_) {
+      const auto& vars = binding.variables();
+      int k = -1;
+      bool on_state = false;
+      for (int i = 0; i < N_; ++i) {
+        if (vars.size() == n_x_ && vars(0).equal_to(x_[i](0))) {
+          k = i;
+          on_state = true;
+        } else if (vars.size() == n_u_ && vars(0).equal_to(u_[i](0))) {
+          k = i;
+        }
+      }
+      if (k < 0) return false;  // a constraint on forces
+      const MatrixXd A = binding.evaluator()->GetDenseA();
+      for (int row = 0; row < A.rows(); ++row) {
+        constraints.push_back({k, on_state, A.row(row).transpose(),
+                               binding.evaluator()->lower_bound()(row),
+                               binding.evaluator()->upper_bound()(row)});
+      }
+    }
+    riccati_qp_ = std::make_unique<RiccatiQP>(
+        lcs_, cost_matrices_.Q, cost_matrices_.R, std::move(constraints));
+    riccati_qp_version_ = problem_version_;
+  }
+
+  vector<VectorXd> g_lambda(N_), g_eta(N_), lambda_hat(N_), eta_hat(N_);
+  const int eta_start = n_x_ + n_lambda_ + n_u_;
+  for (int i = 0; i < N_; ++i) {
+    const auto G_lambda = G[i].block(n_x_, n_x_, n_lambda_, n_lambda_);
+    const auto G_eta = G[i].block(eta_start, eta_start, n_lambda_, n_lambda_);
+    if (!G_lambda.isDiagonal(0) || !G_eta.isDiagonal(0)) return false;
+    const VectorXd scaling = AugmentedCostScaling(delta[i], is_final_solve);
+    g_lambda[i] =
+        G_lambda.diagonal().cwiseProduct(scaling.segment(n_x_, n_lambda_));
+    g_eta[i] = G_eta.diagonal().cwiseProduct(scaling.tail(n_lambda_));
+    const VectorXd& WD_i = is_final_solve ? delta[i] : WD[i];
+    lambda_hat[i] = WD_i.segment(n_x_, n_lambda_);
+    eta_hat[i] = WD_i.tail(n_lambda_);
+  }
+
+  // As in C3::Solve, which tests whether the option is set, not its value.
+  // u_sol_ changes only after the final QP.
+  const vector<VectorXd> u_desired = options_.penalize_input_change.has_value()
+                                         ? *u_sol_
+                                         : vector<VectorXd>(
+                                               N_, VectorXd::Zero(n_u_));
+  vector<VectorXd> x, lambda, u, eta;
+  if (!riccati_qp_->Solve(x0, x_desired_, u_desired, g_lambda, g_eta, lambda_hat, eta_hat,
+                          &x, &lambda, &u, &eta)) {
+    num_osqp_fallbacks_++;
+    drake::log()->debug("C3Plus: RiccatiQP failed in ADMM iteration {}",
+                        admm_iteration);
+    return false;
+  }
+  num_direct_qps_++;
+  for (int i = 0; i < N_; ++i) {
+    if (is_final_solve) {
+      x_sol_->at(i) = x[i];
+      lambda_sol_->at(i) = lambda[i];
+      u_sol_->at(i) = u[i];
+      eta_sol_->at(i) = eta[i];
+    }
+    z_sol_->at(i) << x[i], lambda[i], u[i], eta[i];
+  }
+  return true;
+}
+
 void C3Plus::AddAugmentedCost(const vector<MatrixXd>& G,
                               const vector<VectorXd>& WD,
                               const vector<VectorXd>& delta,
@@ -125,22 +221,8 @@ void C3Plus::AddAugmentedCost(const vector<MatrixXd>& G,
 
   // Add augmented costs for each time step
   for (int i = 0; i < N_; i++) {
-    Eigen::VectorXd GScaling = Eigen::VectorXd::Ones(n_z_);
-
-    // Apply contact scaling to final solve if specified in options
-    if (is_final_solve &&
-        options_.final_augmented_cost_contact_scaling.has_value() &&
-        options_.final_augmented_cost_contact_indices.has_value()) {
-      for (int index : options_.final_augmented_cost_contact_indices.value()) {
-        // Scale lambda or eta based on whether the corresponding delta is zero
-        if (delta.at(i)[n_x_ + index] == 0)
-          GScaling(n_x_ + index) *=
-              options_.final_augmented_cost_contact_scaling.value();
-        else
-          GScaling(n_x_ + n_lambda_ + n_u_ + index) *=
-              options_.final_augmented_cost_contact_scaling.value();
-      }
-    }
+    const Eigen::VectorXd GScaling =
+        AugmentedCostScaling(delta.at(i), is_final_solve);
 
     // Apply scaling to contact forces in final solve to encourage
     // complementarity constraints. For final solve, scale G matrix by GScaling;
